@@ -16,6 +16,7 @@ function load(seed, opts) {
   }
   if (opts && opts.globals) Object.assign(ctx, opts.globals);
   ctx.globalThis = ctx;
+  if (opts && opts.windowSelf) ctx.window = ctx; // behave like a browser page (window === global)
   vm.createContext(ctx);
   for (const f of FILES.concat(opts && opts.online ? ['online.js'] : [])) {
     const code = fs.readFileSync(path.join(__dirname, '..', 'js', f), 'utf8');

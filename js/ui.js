@@ -127,8 +127,26 @@
     const auto = UI.Saves.all().auto;
     $('#title-continue').classList.toggle('hidden', !auto);
     if (auto) $('#title-continue').innerHTML = `Continue<br><small style="opacity:.75">${esc(auto.summary)}</small>`;
-    $('#title-online').innerHTML = UI.limited ? '<span class="online-dot"></span>Offline storyteller · this preview can\'t connect to AI services (see How to play)' : O.configured() ? `<span class="online-dot on"></span>AI narration ready: ${esc(O.label())}` : '<span class="online-dot"></span>Offline mode · optional AI narration (online or free local models) in Settings';
+    UI.renderTitleOnline();
     UI.show('title');
+  };
+  UI.renderTitleOnline = function () {
+    let html;
+    if (UI.limited) {
+      const st = O.sampleState;
+      html = st === 'ready' ? '<span class="online-dot on"></span>✨ Claude can narrate here — no key needed. Switch on AI narration when you start a story or in Settings.'
+        : st === 'checking' ? '<span class="online-dot"></span>Offline storyteller · checking whether Claude can narrate here…'
+        : st === 'off' ? `<span class="online-dot"></span>Offline storyteller · ${esc(O.sampleOffReason)}`
+        : '<span class="online-dot"></span>Offline storyteller · AI narration isn\'t available in this view (see How to play)';
+    } else html = O.configured() ? `<span class="online-dot on"></span>AI narration ready: ${esc(O.label())}` : '<span class="online-dot"></span>Offline mode · optional AI narration (online or free local models) in Settings';
+    $('#title-online').innerHTML = html;
+  };
+  /** Claude-on-claude.ai availability is only known a moment after the page loads (or changes after a decline): refresh what shows it. */
+  UI.onAiAvailability = function () {
+    UI.renderTitleOnline();
+    if (UI.state) UI.renderHUD();
+    if (UI.screen === 'setup' && UI.step === 3) { const body = $('#setup-body'), y = body ? body.scrollTop : 0; UI.renderSetup(); if (body) body.scrollTop = y; }
+    if (UI.modalName === 'settings' || UI.modalName === 'menu') UI.openPanel(UI.modalName);
   };
 
   /* =========================================================
@@ -162,8 +180,17 @@
       player: { name: '', age: 25, gender: 'woman', genderCustom: '', pronouns: 'she/her', pronounsCustom: '', interestedIn: ['male'], role: '', appearance: '', abilities: [], stats: Object.fromEntries(D.STATS.map((s) => [s, 8])) },
       startPartner: false, partnerName: '', partnerStage: 'partner',
       difficulty: 'medium', freeAlloc: false, unlimited: false,
-      goalType: 'love', goalText: '', timeLimit: 0, nsfw: false, poly: false, cheats: true, online: false, roleBonus: true,
+      goalType: 'love', goalText: '', timeLimit: 0, nsfw: false, poly: false, cheats: true, online: UI.limited, roleBonus: true,
     };
+  };
+
+  UI.aiToggleHint = function () {
+    if (UI.limited) {
+      if (O.configured()) return `Claude (${esc(O.label().replace(/^Claude · /, ''))} — change it in Settings) writes the story and handles anything you type, with the same rules and dice. No API key: it uses your own Claude plan's usage, and claude.ai asks you to allow it the first time. Falls back to offline narration automatically.`;
+      if (O.sampleState === 'checking') return 'Checking whether Claude can narrate here…';
+      return `${O.sampleState === 'off' ? esc(O.sampleOffReason) : 'AI narration isn\'t available in this view'}. The offline storyteller is the full game.`;
+    }
+    return O.configured() ? `${esc(O.label())} writes the story and handles anything you type, with the same rules and dice. Falls back to offline narration automatically.` : 'Set up an AI narrator in Settings (title screen) to enable — online services like Google Gemini have free tiers, or run a free model on your own device. Offline mode is fully playable without it.';
   };
 
   UI.startSetup = function (fresh) {
@@ -303,7 +330,7 @@
       <div class="toggle"><input type="checkbox" id="f-nsfw" data-bind="nsfw" ${c.nsfw ? 'checked' : ''}><label for="f-nsfw"><b>🔞 Mature mode (18+)</b><span class="hint">Adult themes, strong language and steamy romance between adults (scenes stay non-graphic and fade out). All characters are adults.</span></label></div>
       <div class="toggle"><input type="checkbox" id="f-poly" data-bind="poly" ${c.poly ? 'checked' : ''}><label for="f-poly"><b>Open relationships</b><span class="hint">Date more than one person without jealousy drama.</span></label></div>
       <div class="toggle"><input type="checkbox" id="f-cheat" data-bind="cheats" ${c.cheats ? 'checked' : ''}><label for="f-cheat"><b>Allow cheats</b><span class="hint">Max stats, money, auto-success and more from the Character panel or commands like /max.</span></label></div>
-      <div class="toggle"><input type="checkbox" id="f-online" data-bind="online" ${c.online ? 'checked' : ''} ${O.configured() ? '' : 'disabled'}><label for="f-online"><b>✨ AI narration</b><span class="hint">${O.configured() ? `${esc(O.label())} writes the story and handles anything you type, with the same rules and dice. Falls back to offline narration automatically.` : 'Set up an AI narrator in Settings (title screen) to enable — online services like Google Gemini have free tiers, or run a free model on your own device. Offline mode is fully playable without it.'}</span></label></div>
+      <div class="toggle"><input type="checkbox" id="f-online" data-bind="online" ${c.online && O.configured() ? 'checked' : ''} ${O.configured() ? '' : 'disabled'}><label for="f-online"><b>✨ AI narration${UI.limited ? ' by Claude' : ''}</b><span class="hint">${UI.aiToggleHint()}</span></label></div>
 
       <div class="summary">
         <b>${esc(p.name || 'Alex')}</b>${p.role ? `, ${esc(p.role)}` : ''} · ${esc(D.MODES[c.mode].label)}<br>
@@ -549,8 +576,19 @@
     $$('#choices .choice').forEach((b) => (b.disabled = busy));
     let t = $('#thinking');
     if (busy && label) {
-      if (!t) { t = document.createElement('p'); t.id = 'thinking'; t.className = 'thinking'; $('#story').appendChild(t); }
-      t.textContent = label;
+      if (!t) {
+        t = document.createElement('p'); t.id = 'thinking'; t.className = 'thinking';
+        const span = document.createElement('span'); span.className = 'tlabel'; t.appendChild(span);
+        // Claude on claude.ai can take a while on the slower settings: let the player stop it (the turn then uses offline narration).
+        if (UI.stoppable) {
+          const stopBtn = document.createElement('button');
+          stopBtn.type = 'button'; stopBtn.className = 'btn small ghost'; stopBtn.id = 'ai-stop'; stopBtn.textContent = 'Stop';
+          stopBtn.onclick = (e) => { e.stopPropagation(); stopBtn.disabled = true; stopBtn.textContent = 'Stopping…'; O.stop(); };
+          t.appendChild(stopBtn);
+        }
+        $('#story').appendChild(t);
+      }
+      t.querySelector('.tlabel').textContent = label;
       $('#story').scrollTop = $('#story').scrollHeight;
     } else if (t) t.remove();
   };
@@ -559,6 +597,8 @@
   UI.trackProgress = function (label) {
     const t0 = Date.now();
     let text = label;
+    UI.stoppable = O.canStop();
+    const old = $('#thinking'); if (old) old.remove();
     const draw = () => {
       const secs = Math.round((Date.now() - t0) / 1000);
       UI.setBusy(true, text + (secs >= 4 ? ` (${secs}s)` : ''));
@@ -566,7 +606,7 @@
     O.statusHandler = (t) => { text = t; draw(); };
     draw();
     const timer = setInterval(draw, 1000);
-    return () => { clearInterval(timer); O.statusHandler = null; };
+    return () => { clearInterval(timer); O.statusHandler = null; UI.stoppable = false; };
   };
 
   UI.act = async function (input) {
@@ -812,8 +852,8 @@
     const s = UI.state;
     const html = `<div class="list">
       <button class="btn" data-m="saves">💾 Save / Load</button>
-      ${s && !UI.limited ? `<button class="btn" data-m="ai">${s.settings.online && O.configured() ? `✨ AI narration: ON · ${esc(O.label())}` : `📴 AI narration: OFF${O.configured() ? ` (tap to use ${esc(O.label())})` : ' (tap to set up)'}`}</button>` : ''}
-      <button class="btn" data-m="settings">⚙️ Settings &amp; AI narrator</button>
+      ${s && (!UI.limited || O.configured()) ? `<button class="btn" data-m="ai">${s.settings.online && O.configured() ? `✨ AI narration: ON · ${esc(O.label())}` : `📴 AI narration: OFF${O.configured() ? ` (tap to use ${esc(O.label())})` : ' (tap to set up)'}`}</button>` : ''}
+      <button class="btn" data-m="settings">⚙️ Settings${UI.limited && !O.configured() ? '' : ' &amp; AI narrator'}</button>
       <button class="btn" data-m="help">❓ How to play</button>
       ${s ? `<button class="btn" data-m="copycode">📋 Copy save code (move to another device)</button>` : ''}
       <button class="btn" data-m="pastecode">📥 Paste a save code</button>
@@ -966,12 +1006,12 @@
         <div class="toggle"><input type="checkbox" id="gs-nsfw" ${s.settings.nsfw ? 'checked' : ''}><label for="gs-nsfw"><b>🔞 Mature mode (18+)</b></label></div>
         <div class="toggle"><input type="checkbox" id="gs-poly" ${s.settings.poly ? 'checked' : ''}><label for="gs-poly"><b>Open relationships</b></label></div>
         <div class="toggle"><input type="checkbox" id="gs-cheats" ${s.settings.cheats ? 'checked' : ''}><label for="gs-cheats"><b>Cheats allowed</b></label></div>
-        <div class="toggle"><input type="checkbox" id="gs-online" ${s.settings.online ? 'checked' : ''} ${O.configured() ? '' : 'disabled'}><label for="gs-online"><b>✨ Use AI narration</b><span class="hint">${O.configured() ? `Using ${esc(O.label())}. Falls back to offline narration automatically if anything fails.` : 'Set up a narrator below first.'}</span></label></div>
+        <div class="toggle"><input type="checkbox" id="gs-online" ${s.settings.online ? 'checked' : ''} ${O.configured() ? '' : 'disabled'}><label for="gs-online"><b>✨ Use AI narration</b><span class="hint">${O.configured() ? `Using ${esc(O.label())}. Falls back to offline narration automatically if anything fails.` : UI.limited ? 'Not available in this view — see below.' : 'Set up a narrator below first.'}</span></label></div>
       </div>` : ''}
-      ${UI.limited ? `<div class="section"><h4>AI narration</h4><div class="warnbox">This copy runs inside claude.ai, which doesn't let pages connect to outside services, so it uses the built-in offline storyteller (the full game). For AI narration (Gemini, Claude, Ollama…) and saves that always last, open the full version — see <b>How to play</b>.</div></div>` : `<div class="section"><h4>AI narration (optional)</h4>
+      ${UI.limited ? UI.claudeAiSection(cfg) : `<div class="section"><h4>AI narration (optional)</h4>
         <p class="hint">The game is fully playable offline. An AI narrator writes richer scenes and understands anything you type — the rules, dice and numbers stay exactly the same. Pick a paid cloud model or a <b>free model that runs on your own device</b>.</p>
         <label class="field" for="ai-provider">Narrator</label>
-        <select class="input" id="ai-provider">${Object.entries(O.PROVIDERS).map(([id, pv]) => `<option value="${id}" ${cfg.provider === id ? 'selected' : ''}>${esc(pv.label)}</option>`).join('')}</select>
+        <select class="input" id="ai-provider">${Object.entries(O.PROVIDERS).filter(([, pv]) => !pv.artifactOnly).map(([id, pv]) => `<option value="${id}" ${cfg.provider === id ? 'selected' : ''}>${esc(pv.label)}</option>`).join('')}</select>
         <div id="ai-fields">${UI.aiFields(cfg)}</div>
         <div class="row" style="margin-top:.7em"><button class="btn primary grow" id="api-save">Save</button><button class="btn grow" id="api-test">Test narrator</button>${cfg.provider === 'claude' && cfg.apiKey ? '<button class="btn danger" id="api-clear">Remove key</button>' : ''}</div>
         <p class="hint" id="api-status"></p>
@@ -989,9 +1029,61 @@
         $('#gs-online', b).onchange = (e) => { s.settings.online = e.target.checked; UI.autosave(); UI.renderHUD(); };
       }
       if (!UI.limited) UI.bindAiFields(b);
+      else if (O.configured()) UI.bindClaudeAiFields(b);
       const clr = $('#api-clear', b);
       if (clr) clr.onclick = () => { O.saveConfig({ apiKey: '' }); if (s) s.settings.online = false; UI.toast('Key removed.'); UI.openPanel('settings'); UI.renderHUD(); };
     }];
+  };
+
+  /** Settings inside claude.ai: Claude is the only narrator that can connect there. */
+  UI.claudeAiSection = function (cfg) {
+    const st = O.sampleState;
+    const fullVersion = 'Other narrators (Google Gemini, free local models, your own API key) and saves that always last need the full version — see <b>How to play</b>.';
+    if (st === 'ready') return `<div class="section"><h4>AI narration — Claude</h4>
+        <p class="hint">Claude can narrate this game right here: it writes the scenes and understands anything you type, while the rules, dice and numbers stay exactly the same. <b>No API key needed</b> — it uses your own Claude plan's usage, like chatting with Claude. The first time, claude.ai asks you to allow it.</p>
+        <label class="field" for="ai-tier">Speed</label>
+        <select class="input" id="ai-tier">${O.CLAUDEAI_TIERS.map((t) => `<option value="${t.id}" ${cfg.claudeaiTier === t.id ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select>
+        <p class="hint">Balanced and Best think before they write, so turns take longer and can use more of your plan's usage. A Stop button appears while Claude works.</p>
+        <div class="row" style="margin-top:.7em"><button class="btn grow" id="api-test">Test Claude</button></div>
+        <p class="hint" id="api-status"></p>
+        <p class="hint">If a turn fails or you press Stop, that turn uses offline narration. ${fullVersion}</p>
+      </div>`;
+    const why = st === 'checking' ? 'Checking whether Claude can narrate here…'
+      : st === 'off' ? `${esc(O.sampleOffReason)}. The game uses the built-in offline storyteller (the full game).`
+      : 'This copy runs inside claude.ai. Claude narration isn\'t available in this view, and pages here can\'t connect to outside AI services, so it uses the built-in offline storyteller (the full game).';
+    return `<div class="section"><h4>AI narration</h4><div class="warnbox">${why}</div><p class="hint">${fullVersion}</p></div>`;
+  };
+  UI.bindClaudeAiFields = function (b) {
+    const tier = $('#ai-tier', b);
+    if (tier) tier.onchange = () => { O.saveConfig({ claudeaiTier: tier.value }); UI.renderHUD(); UI.toast(`Claude speed: ${O.label().replace(/^Claude · /, '')}`); };
+    const test = $('#api-test', b);
+    if (test) test.onclick = () => UI.testNarrator($('#api-status', b), test);
+  };
+
+  /** Ask the narrator for a short sample scene and show how it went. */
+  UI.testNarrator = async function (st, btn) {
+    const s = UI.state;
+    if (!O.configured()) { st.textContent = '⚠️ Finish setting up this narrator first.'; return; }
+    const t0 = Date.now();
+    let text = 'Asking the narrator for a sample scene';
+    const draw = () => { st.textContent = `${text}… ${Math.round((Date.now() - t0) / 1000)}s`; };
+    O.statusHandler = (t) => { text = t; draw(); };
+    draw();
+    const tick = setInterval(draw, 1000);
+    if (btn) btn.disabled = true;
+    try {
+      const probe = E.newGame({ mode: 'sandbox', location: 'Paris', player: { name: 'Test' } });
+      const data = await O.call(O.buildPrompt(probe, 'look around', { entries: [] }, null));
+      clearInterval(tick);
+      st.innerHTML = `✅ Works! (${((Date.now() - t0) / 1000).toFixed(1)}s) Sample: <i>${esc(String(data.narration || '').slice(0, 160))}…</i>`;
+      if (s && !s.settings.online) { s.settings.online = true; UI.autosave(); UI.renderHUD(); UI.toast('AI narration turned on for this game.'); }
+    } catch (err) {
+      clearInterval(tick);
+      st.textContent = '❌ ' + O.describeError(err) + UI.unreachableHint(err);
+      if (err && err.permanent) { UI.renderHUD(); UI.renderTitleOnline(); }
+    }
+    O.statusHandler = null;
+    if (btn) btn.disabled = false;
   };
 
   /** Settings fields for the chosen narrator. */
@@ -1135,24 +1227,7 @@
       O.statusHandler = null;
       wload.disabled = false;
     };
-    $('#api-test', b).onclick = async () => {
-      save();
-      if (!O.configured()) { st.textContent = '⚠️ Finish setting up this narrator first.'; return; }
-      const t0 = Date.now();
-      st.textContent = 'Asking the narrator for a sample scene…';
-      O.statusHandler = (t) => { st.textContent = t; };
-      const tick = setInterval(() => { if (!O.statusHandler || /^Asking/.test(st.textContent)) st.textContent = `Asking the narrator for a sample scene… ${Math.round((Date.now() - t0) / 1000)}s`; }, 1000);
-      try {
-        const probe = E.newGame({ mode: 'sandbox', location: 'Paris', player: { name: 'Test' } });
-        const data = await O.call(O.buildPrompt(probe, 'look around', { entries: [] }, null));
-        st.innerHTML = `✅ Works! (${((Date.now() - t0) / 1000).toFixed(1)}s) Sample: <i>${esc(String(data.narration || '').slice(0, 160))}…</i>`;
-        if (s && !s.settings.online) { s.settings.online = true; UI.autosave(); UI.renderHUD(); UI.toast('AI narration turned on for this game.'); }
-      } catch (err) {
-        st.textContent = '❌ ' + O.describeError(err) + UI.unreachableHint(err);
-      }
-      clearInterval(tick);
-      O.statusHandler = null;
-    };
+    $('#api-test', b).onclick = () => { save(); UI.testNarrator(st, $('#api-test', b)); };
   };
 
   UI.panelHelp = function () {
@@ -1165,7 +1240,7 @@
       <p><b>Growing stronger.</b> Train at gyms, libraries, studios (see Map), earn XP to level up, and spend stat points in the Character panel. With cheats on you can max out instantly (/max).</p>
       <p><b>Time & energy.</b> Days have 4 parts. Big actions take time and energy. Rest or sleep at home to recover.</p>
       <p><b>Commands:</b> help · stats · inventory · map · journal · people · /max · /money 1000 · /heal · /points 5 · /stat cha 20 · /autowin · /energy · /unlimited · /love (target max affection) · /complete · /nsfw on|off · /difficulty easy|medium|hard</p>
-      <p><b>On your phone.</b> Open the game's web address in your phone's browser, then use <i>Add to Home Screen</i> (Safari: Share button → Add to Home Screen; Chrome: ⋮ menu → Add to Home screen / Install) so it opens like an app and keeps working offline. Move a game between devices with Menu → <b>Copy save code</b> / <b>Paste a save code</b>.${UI.limited ? ' <i>This copy is a preview running inside claude.ai: it uses the offline storyteller, and its saves may not last — copy a save code now and then.</i>' : ''}</p>
+      <p><b>On your phone.</b> Open the game's web address in your phone's browser, then use <i>Add to Home Screen</i> (Safari: Share button → Add to Home Screen; Chrome: ⋮ menu → Add to Home screen / Install) so it opens like an app and keeps working offline. Move a game between devices with Menu → <b>Copy save code</b> / <b>Paste a save code</b>.${UI.limited ? ' <i>This copy is a preview running inside claude.ai: it uses the offline storyteller, or Claude if you switch on AI narration (no key needed — it uses your Claude plan). Its saves may not last, so copy a save code now and then.</i>' : ''}</p>
       <p><b>Offline vs AI narration.</b> Everything works offline. In Settings you can add an AI narrator: <b>online</b> — Claude, or other services like Google Gemini, Groq and OpenRouter (several have free tiers) — or a <b>free local model</b> (Ollama, LM Studio, or one that runs right in your browser). Turn it on or off anytime from the ☰ menu. The same rules and dice apply; the AI writes the scenes, handles any creative action, and can invent new characters and places.</p>
     </div>`;
     return ['How to play', html, null];
@@ -1176,6 +1251,7 @@
    * ========================================================= */
   UI.init = function () {
     UI.applyPrefs();
+    O.initSample(() => UI.onAiAvailability());
     $('#title-new').onclick = () => UI.startSetup(false);
     $('#title-continue').onclick = () => { const st = UI.Saves.load('auto'); if (st) UI.loadState(st); };
     $('#title-load').onclick = () => UI.openPanel('saves');

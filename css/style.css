@@ -149,8 +149,9 @@ label.field { display: block; margin: .9em 0 .35em; font-weight: 600; font-size:
 .story .divider { border: none; border-top: 1px dashed var(--line); margin: 1em 0; }
 .typing::after { content: '▍'; animation: blink 1s steps(1) infinite; color: var(--accent); }
 @keyframes blink { 50% { opacity: 0; } }
-.thinking { color: var(--muted); font-style: italic; font-size: .9em; }
-.thinking::after { content: '…'; animation: dots 1.2s steps(3) infinite; }
+.thinking { color: var(--muted); font-style: italic; font-size: .9em; display: flex; align-items: center; gap: .6em; flex-wrap: wrap; }
+.thinking .tlabel::after { content: '…'; animation: dots 1.2s steps(3) infinite; }
+.thinking .btn { font-style: normal; }
 
 .choices { display: flex; gap: .45em; padding: .55em .8em; overflow-x: auto; border-top: 1px solid var(--line); background: var(--bg); scrollbar-width: thin; }
 .choices.wrap { flex-wrap: wrap; max-height: 34vh; overflow-y: auto; }

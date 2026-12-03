@@ -60,6 +60,8 @@ Type what you want in plain words, or tap a suggestion:
 | **LM Studio / llama.cpp / Jan / KoboldCpp** | Free, runs on your computer | Start the app's OpenAI-compatible local server (LM Studio: `http://localhost:1234/v1`) and allow browser (CORS) access in its server settings. Enter the address in Settings. |
 | **In-browser model** (experimental) | Free, no install | Pick a model (about 0.9–5 GB) and press **Download & load**. It downloads once and then runs on your device's graphics chip, even offline. Needs a browser with WebGPU (recent desktop Chrome or Edge, some phones). |
 
+**Inside claude.ai:** a copy of the game published as a claude.ai page can't reach outside services, but it can ask **Claude** directly. That needs no API key: it uses the viewer's own Claude plan, and claude.ai asks for permission the first time. Pick Fast, Balanced or Best in Settings. A Stop button appears while Claude is working.
+
 To play on your phone with a computer's local model, start Ollama with `OLLAMA_HOST=0.0.0.0` as well, then enter `http://<computer's IP>:11434` in Settings (both devices on the same Wi-Fi).
 
 Gemini is confirmed to accept calls straight from a web page. If another service won't connect from the browser, that service may not allow direct calls from web pages; try Gemini instead.

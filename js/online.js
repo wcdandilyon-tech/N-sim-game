@@ -23,7 +23,15 @@
     ollama: { label: 'Ollama (free, runs on your computer)', short: 'Ollama', local: true, defaultUrl: 'http://localhost:11434' },
     openai: { label: 'LM Studio / llama.cpp / Jan / KoboldCpp (free, OpenAI-compatible server)', short: 'Local server', local: true, defaultUrl: 'http://localhost:1234/v1' },
     webllm: { label: 'In-browser model (free, no install, needs WebGPU) — experimental', short: 'In-browser', local: true },
+    // Only inside claude.ai, which offers pages a built-in way to ask Claude on the viewer's own plan.
+    claudeai: { label: 'Claude on claude.ai (no key — uses your Claude plan)', short: 'Claude', local: false, artifactOnly: true },
   };
+  /** Speed/quality choices for Claude on claude.ai (the platform picks the actual model for each tier). */
+  O.CLAUDEAI_TIERS = [
+    { id: 'quick', label: 'Fast — a few seconds a turn', short: 'Fast' },
+    { id: 'default', label: 'Balanced — richer, 10–60 s', short: 'Balanced' },
+    { id: 'complex', label: 'Best — richest, slowest', short: 'Best' },
+  ];
 
   const DEFAULTS = {
     provider: 'claude', apiKey: '', model: 'claude-opus-5-5', effort: 'low',
@@ -31,6 +39,7 @@
     openaiUrl: 'http://localhost:1234/v1', openaiModel: '', openaiKey: '',
     localTimeout: 180, webllmModel: '',
     cloudPreset: 'gemini', cloudUrl: '', cloudModels: {}, cloudKeys: {},
+    claudeaiTier: 'quick',
   };
 
   /** Online services with OpenAI-compatible APIs. Model lists come live from each service ("Find models"),
@@ -51,6 +60,10 @@
     try { saved = JSON.parse(U.store.get(KEY) || '{}') || {}; } catch (e) { saved = {}; }
     const c = Object.assign({}, DEFAULTS, saved);
     if (!O.PROVIDERS[c.provider]) c.provider = 'claude';
+    // Inside claude.ai only Claude-on-claude.ai can connect; everywhere else it doesn't exist.
+    if (O.inArtifact()) c.provider = 'claudeai';
+    else if (O.PROVIDERS[c.provider].artifactOnly) c.provider = 'claude';
+    if (!O.CLAUDEAI_TIERS.some((t) => t.id === c.claudeaiTier)) c.claudeaiTier = 'quick';
     if (!c.webllmModel) c.webllmModel = O.WEBLLM_DEFAULT;
     c.localTimeout = U.clamp(parseInt(c.localTimeout, 10) || 180, 20, 900);
     c.cloudModels = c.cloudModels && typeof c.cloudModels === 'object' ? c.cloudModels : {};
@@ -75,11 +88,30 @@
     U.store.set(KEY, JSON.stringify(Object.assign(saved, cfg)));
   };
   O.isLocal = (cfg) => !!O.PROVIDERS[(cfg || O.config()).provider].local;
+  /** Running inside the claude.ai page viewer? It blocks connections to outside services,
+   *  but can let the page ask Claude on the viewer's own plan (the "sample" capability). */
+  O.inArtifact = () => typeof window !== 'undefined' && window.NSIM_ENV === 'artifact';
+  O.blocked = O.inArtifact; // outside AI services can't be reached
+  /** Claude on claude.ai: 'checking' until the viewer answers, then 'ready', 'unavailable', or 'off' (declined / not allowed). */
+  O.sampleFn = null;
+  O.sampleState = 'unavailable';
+  O.sampleOffReason = '';
+  O.initSample = function (onChange) {
+    if (!O.inArtifact()) return;
+    const cl = typeof window !== 'undefined' ? window.claude : null;
+    if (!cl || typeof cl.use !== 'function') { O.sampleState = 'unavailable'; return; }
+    O.sampleState = 'checking';
+    const done = (fn) => {
+      O.sampleFn = typeof fn === 'function' ? fn : null;
+      O.sampleState = O.sampleFn ? 'ready' : 'unavailable';
+      if (onChange) try { onChange(O.sampleState); } catch (e) { console.warn(e); }
+    };
+    Promise.resolve().then(() => cl.use('sample')).then(done, () => done(null));
+  };
+
   /** Is a narrator set up (key for Claude, server + model for local servers, a model for in-browser)? */
-  /** The claude.ai page viewer blocks connections to outside services, so AI narration is off there. */
-  O.blocked = () => typeof window !== 'undefined' && window.NSIM_ENV === 'artifact';
   O.configured = function () {
-    if (O.blocked()) return false;
+    if (O.inArtifact()) return O.sampleState === 'ready' && !!O.sampleFn;
     const c = O.config();
     if (c.provider === 'claude') return !!c.apiKey;
     if (c.provider === 'ollama') return !!(c.localUrl && c.localModel);
@@ -96,6 +128,7 @@
   O.label = function () {
     const c = O.config(), pv = O.PROVIDERS[c.provider];
     if (c.provider === 'claude') return pv.short;
+    if (c.provider === 'claudeai') return `Claude · ${(O.CLAUDEAI_TIERS.find((t) => t.id === c.claudeaiTier) || O.CLAUDEAI_TIERS[0]).short}`;
     if (c.provider === 'webllm') return `${pv.short} · ${(O.webllmInfo(c.webllmModel) || {}).label || c.webllmModel}`;
     if (c.provider === 'cloud') { const pr = O.cloudPreset(c.cloudPreset); return `${pr.id === 'custom' ? pv.short : pr.label}${c.localModel ? ' · ' + c.localModel : ''}`; }
     return `${pv.short}${c.localModel ? ' · ' + c.localModel : ''}`;
@@ -218,6 +251,7 @@
     const cfg = O.config();
     let data;
     if (cfg.provider === 'claude') data = await O.callClaude(userText, cfg);
+    else if (cfg.provider === 'claudeai') data = O.parseLoose(await O.callSample(userText, cfg));
     else {
       const sys = O.localSystemPrompt();
       let text;
@@ -259,6 +293,70 @@
     return JSON.parse(text);
   };
 
+  /* ---------- Claude on claude.ai (the page's built-in "sample" capability) ---------- */
+  /** Calls have no system prompt and no memory, so the rules, the game state and the reply format all go in one input. */
+  O.samplePrompt = function (userText) {
+    return [
+      O.systemPrompt().replace('Always reply with the JSON object the schema describes.', 'Always reply with the JSON object described at the end.'),
+      '',
+      '=== THIS TURN ===',
+      userText,
+      '',
+      '=== REPLY FORMAT ===',
+      'Reply with ONLY one JSON object: no code fences, no text before or after it. Use exactly these keys (relationships, new_characters, items_gained and items_lost may be empty lists):',
+      O.JSON_TEMPLATE,
+    ].join('\n');
+  };
+  O._sampleCtl = null;
+  O._sampleCalls = 0;
+  /** Stop the Claude call in progress (the turn then uses offline narration). */
+  O.stop = function () { if (O._sampleCtl) O._sampleCtl.abort(); };
+  O.canStop = () => O.config().provider === 'claudeai';
+  O.callSample = async function (userText, cfg) {
+    if (!O.sampleFn || O.sampleState === 'off') { const e = new Error(O.sampleOffReason || 'Claude isn\'t available on this page'); e.local = true; e.permanent = true; throw e; }
+    const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null; // a new controller for every call
+    O._sampleCtl = ctl;
+    const first = O._sampleCalls++ === 0;
+    status(first ? '✨ Asking Claude — if claude.ai asks, allow it to use Claude' : cfg.claudeaiTier === 'quick' ? '✨ Claude is writing' : '🧠 Claude is thinking');
+    let writing = false;
+    const opts = {
+      modelTier: cfg.claudeaiTier || 'quick',
+      cache: false, // every turn must be a fresh answer
+      onText: () => { if (!writing) { writing = true; status('✍️ Claude is writing'); } },
+    };
+    if (ctl) opts.signal = ctl.signal;
+    try {
+      const r = await O.sampleFn(O.samplePrompt(userText), opts);
+      return (r && r.text) || '';
+    } catch (err) {
+      throw O.sampleError(err);
+    } finally {
+      if (O._sampleCtl === ctl) O._sampleCtl = null;
+    }
+  };
+  /** Turn a sample rejection ({code, message, text?}) into a short reason; permanent ones switch Claude off for this visit. */
+  O.sampleError = function (err) {
+    const code = err && typeof err === 'object' && err.code ? String(err.code) : 'upstream_error';
+    const off = (why) => { O.sampleState = 'off'; O.sampleOffReason = why; return why; };
+    let msg;
+    switch (code) {
+      case 'not_granted': msg = off('Claude wasn\'t allowed for this page, so AI narration is off for this visit'); break;
+      case 'sampling_disabled': msg = off('Claude isn\'t available for your account here'); break;
+      case 'not_declared': case 'capability_disabled': case 'capability_removed': msg = off('Claude isn\'t available in this view'); break;
+      case 'rate_limited': msg = err.reason === 'usage_limit' ? 'you\'ve reached your Claude usage limit — try again after it resets' : 'Claude is busy with other requests — wait a moment'; break;
+      case 'session_expired': msg = 'your claude.ai sign-in expired — sign in again'; break;
+      case 'refused': msg = 'Claude declined this turn — try wording it differently'; break;
+      case 'empty_completion': msg = 'Claude sent an empty reply'; break;
+      case 'cancelled': msg = 'you stopped Claude'; break;
+      case 'prompt_too_large': msg = 'the story got too long to send'; break;
+      case 'invalid_request': case 'transform_error': case 'queue_overflow': msg = `the request to Claude couldn't be sent (${code})`; break;
+      default: msg = 'couldn\'t reach Claude just now — try again';
+    }
+    const e = new Error(msg);
+    e.local = true; e.code = code; e.refusal = code === 'refused'; e.permanent = O.sampleState === 'off';
+    return e;
+  };
+
   /* ---------- Free local narrators ---------- */
   O.WEBLLM_MODELS = [
     { id: 'Llama-3.2-1B-Instruct-q4f16_1-MLC', label: 'Llama 3.2 1B', size: '~0.9 GB', note: 'fastest; phones & weak GPUs; simpler writing' },
@@ -291,10 +389,11 @@
       'CONTENT: every character is an adult. Romance needs clear consent and "no" is respected. Mature mode OFF: PG-13, intimacy fades to black. Mature mode ON: steamy but tasteful and non-graphic, fading out instead of explicit detail.',
       '',
       'Reply with ONLY one JSON object, no other text, exactly in this shape:',
-      '{"narration":"...","check":{"stat":"none","dc":0,"success":true},"effects":{"hp":0,"energy":0,"money":0,"xp":0,"rep":0,"relationships":[{"name":"...","affection":0,"attraction":0,"trust":0}],"new_characters":[{"name":"...","gender":"female","age":25,"occupation":"...","appearance":"...","romanceable":true}],"items_gained":[],"items_lost":[],"move_to":"","new_place_description":"","focus":"","time_passes":false,"goal_progress":0,"combat_enemy":"","combat_tier":0},"choices":["...","...","..."]}',
+      O.JSON_TEMPLATE,
       '(relationships and new_characters may be empty lists [] when nothing changes.)',
     ].join('\n');
   };
+  O.JSON_TEMPLATE = '{"narration":"...","check":{"stat":"none","dc":0,"success":true},"effects":{"hp":0,"energy":0,"money":0,"xp":0,"rep":0,"relationships":[{"name":"...","affection":0,"attraction":0,"trust":0}],"new_characters":[{"name":"...","gender":"female","age":25,"occupation":"...","appearance":"...","romanceable":true}],"items_gained":[],"items_lost":[],"move_to":"","new_place_description":"","focus":"","time_passes":false,"goal_progress":0,"combat_enemy":"","combat_tier":0},"choices":["...","...","..."]}';
 
   const trimSlash = (u) => String(u || '').trim().replace(/\/+$/, '');
   async function fetchJSON(url, init, timeoutSec, what) {

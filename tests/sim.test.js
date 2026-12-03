@@ -426,7 +426,98 @@ async function cloudTests() {
   console.log('  ✓ online services: presets, model lists, bad keys, schema fallback, rate limits');
 }
 
-onlineTests().then(localTests).then(cloudTests).catch((e) => { failures++; console.error('  ✗ online/local mode\n   ', e && e.stack); }).finally(() => {
+async function claudeAiTests() {
+  // Claude on claude.ai: the page asks Claude through window.claude.use('sample') — no key, the viewer's own plan.
+  const calls = [];
+  let mode = 'ok';
+  const turn = { narration: 'CLAUDE.AI: rain beads on the café window as you look around.', check: { stat: 'none', dc: 0, success: true }, effects: { relationships: [] }, choices: ['Order a coffee', 'Sit by the window'] };
+  const fakeSample = (input, opts) => {
+    calls.push({ input, opts });
+    if (mode === 'deny') return Promise.reject({ code: 'not_granted', message: 'declined' });
+    if (mode === 'limit') return Promise.reject({ code: 'rate_limited', reason: 'usage_limit', message: 'limit' });
+    if (mode === 'refused') return Promise.reject({ code: 'refused', message: 'no' });
+    if (mode === 'slow') return new Promise((res, rej) => opts.signal.addEventListener('abort', () => rej({ code: 'cancelled', message: 'aborted' })));
+    const text = mode === 'fenced' ? 'Here is the turn:\n```json\n' + JSON.stringify(turn) + '\n```' : JSON.stringify(turn);
+    return Promise.resolve().then(() => { opts.onText({ text, delta: text }); return { text, truncated: false, modelTierApplied: opts.modelTier }; });
+  };
+  const fakeClaude = { use: async (name) => (name === 'sample' ? fakeSample : null) };
+  const NS = load(45, { online: true, windowSelf: true, globals: { NSIM_ENV: 'artifact', claude: fakeClaude, AbortController, setTimeout, clearTimeout } });
+  const { E, O } = NS;
+  O.saveConfig({ provider: 'cloud' });
+  assert.strictEqual(O.config().provider, 'claudeai', 'inside claude.ai only Claude-on-claude.ai is used');
+  assert(!O.configured(), 'not ready before the viewer answers');
+  const changes = [];
+  O.initSample((st) => changes.push(st));
+  assert.strictEqual(O.sampleState, 'checking');
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepStrictEqual(changes, ['ready']);
+  assert(O.configured() && O.available(), 'ready once sample resolves');
+  assert.strictEqual(O.label(), 'Claude · Fast');
+  // A normal turn: one self-contained input with rules, state, action and the JSON shape; never cached; stoppable
+  const s = E.newGame({ mode: 'dating', online: true, location: 'Lisbon', player: { name: 'Ana' } });
+  const statuses = [];
+  O.statusHandler = (t) => statuses.push(t);
+  const r1 = await O.turn(s, 'look around');
+  O.statusHandler = null;
+  assert(r1.online, 'claude.ai turn used AI: ' + r1.offlineReason);
+  assert(r1.entries.some((e) => /CLAUDE\.AI/.test(e.s)), 'narration shown');
+  const c1 = calls[calls.length - 1];
+  assert(typeof c1.input === 'string' && /narrator and game master/.test(c1.input) && /PLAYER ACTION: look around/.test(c1.input) && /"narration":"\.\.\."/.test(c1.input), 'prompt carries rules, action and format');
+  assert(!/schema describes/.test(c1.input), 'no reference to a schema the platform does not enforce');
+  assert.strictEqual(c1.opts.cache, false);
+  assert.strictEqual(c1.opts.modelTier, 'quick');
+  assert(c1.opts.signal && typeof c1.opts.onText === 'function');
+  assert(/allow it/.test(statuses[0]) && statuses.some((t) => /writing/.test(t)), 'first call mentions the consent prompt: ' + statuses.join(' | '));
+  validate(NS, s, 'claude.ai turn');
+  // Speed setting, and a reply wrapped in prose + a code fence
+  O.saveConfig({ claudeaiTier: 'default' });
+  assert.strictEqual(O.label(), 'Claude · Balanced');
+  mode = 'fenced';
+  const r2 = await O.turn(s, 'I climb onto the café roof to get a better view of the river');
+  assert(r2.online, 'fenced reply parsed: ' + r2.offlineReason);
+  assert.strictEqual(calls[calls.length - 1].opts.modelTier, 'default');
+  assert(calls[calls.length - 1].opts.signal !== c1.opts.signal, 'a new AbortController per call');
+  validate(NS, s, 'claude.ai freeform');
+  // Stop button: the call is aborted and the turn uses offline narration
+  mode = 'slow';
+  const pending = O.turn(s, 'talk about music');
+  await new Promise((r) => setTimeout(r, 5));
+  O.stop();
+  const r3 = await pending;
+  assert(/stopped/.test(r3.offlineReason || ''), 'stop reason: ' + r3.offlineReason);
+  validate(NS, s, 'claude.ai stopped');
+  // Usage limit and refusals: offline this turn, Claude stays available
+  mode = 'limit';
+  const r4 = await O.turn(s, 'go to the park');
+  assert(/usage limit/.test(r4.offlineReason || '') && O.configured(), 'usage limit: ' + r4.offlineReason);
+  mode = 'refused';
+  const r5 = await O.turn(s, 'look around');
+  assert(/declined/.test(r5.offlineReason || '') && O.configured(), 'refused: ' + r5.offlineReason);
+  // Declining the consent prompt switches Claude off for this visit, and stops further calls
+  mode = 'deny';
+  const r6 = await O.turn(s, 'look around');
+  assert(/allowed/.test(r6.offlineReason || ''), 'deny reason: ' + r6.offlineReason);
+  assert(!O.configured() && !O.available() && O.sampleState === 'off');
+  const n = calls.length;
+  await assert.rejects(O.call('anything'), /allowed/);
+  assert.strictEqual(calls.length, n, 'no more calls after a decline');
+  validate(NS, s, 'claude.ai declined');
+  // Pages where the viewer offers no sample: hidden
+  const NS2 = load(46, { online: true, windowSelf: true, globals: { NSIM_ENV: 'artifact', claude: { use: async () => null }, setTimeout } });
+  NS2.O.initSample();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.strictEqual(NS2.O.sampleState, 'unavailable');
+  assert(!NS2.O.configured());
+  // Outside claude.ai the option doesn't exist
+  const NS3 = load(47, { online: true, windowSelf: true, globals: { setTimeout } });
+  NS3.O.saveConfig({ provider: 'claudeai' });
+  assert.strictEqual(NS3.O.config().provider, 'claude');
+  NS3.O.initSample();
+  assert.strictEqual(NS3.O.sampleState, 'unavailable');
+  console.log('  ✓ Claude on claude.ai: prompt, speeds, stop, usage limits, refusals, declined consent');
+}
+
+onlineTests().then(localTests).then(cloudTests).then(claudeAiTests).catch((e) => { failures++; console.error('  ✗ online/local mode\n   ', e && e.stack); }).finally(() => {
   if (failures) { console.error(`\n${failures} test(s) failed`); process.exit(1); }
   console.log('\nAll tests passed.');
 });
