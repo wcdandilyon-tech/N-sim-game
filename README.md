@@ -4,9 +4,21 @@ A text-based **dating sim, relationship sim, D&D-style adventure, and sandbox** 
 
 ## How to start
 
-- **Easiest:** open `index.html` in any modern browser, including on your phone. Everything works offline.
+- **Easiest:** open `index.html` in any modern browser on a computer. Everything works offline. For phones, see "Playing on your phone" below.
 - **As an installable app:** host the folder on any static host, such as GitHub Pages. It then caches itself for offline play, and you can use "Add to Home Screen".
 - **Locally with a server (optional):** `python3 -m http.server` in this folder, then open http://localhost:8000.
+
+## Playing on your phone
+
+1. **Put the game online (free, once):** on GitHub open this repository → **Settings → Pages**. Under *Build and deployment*, choose **Deploy from a branch**, pick the branch with the game and the **/ (root)** folder, and press **Save**. About a minute later the game is live at `https://<your-username>.github.io/<repository-name>/`.
+2. **Open that address on your phone** and add it to your home screen:
+   - **iPhone (Safari):** Share button → **Add to Home Screen**.
+   - **Android (Chrome):** ⋮ menu → **Add to Home screen** / **Install app**.
+   It then opens full-screen like an app and keeps working offline.
+3. **AI narration on a phone:** the easiest choice is an online service. **Google Gemini** has a free tier and is confirmed to work from the browser. Local models run on a computer. To use one from your phone, see the phone tip in Settings → Ollama.
+4. **Move a game between devices:** Menu → **Copy save code** on one device, then Menu → **Paste a save code** on the other. Send the code to yourself in a note or message. No files needed.
+
+The interface is built for phones: large touch targets, a typing box that stays above the keyboard, the back button closes panels, and the layout fits small screens such as the iPhone SE.
 
 ## What you can do
 
@@ -32,7 +44,7 @@ Type what you want in plain words, or tap a suggestion:
 - **People:** everyone has their own personality traits, likes and dislikes, and boundaries. Some only want friendship. Learn about them, remember what they love, and pick gifts and date choices that fit.
 - **Time:** each day has 4 parts, and big actions use time and energy. Sleep to start a new day.
 - **Panels:** 🧬 You (stats, abilities, cheats) · 💞 People · 🎒 Bag · 🗺️ Map · 📖 Journal (goal and quests).
-- **Saving:** the game autosaves. There are also 6 save slots, and you can export or import save files to move between devices.
+- **Saving:** the game autosaves. There are also 6 save slots, save codes you can copy and paste, and save files you can export or import.
 
 ## Offline vs AI narration
 

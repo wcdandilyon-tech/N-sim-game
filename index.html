@@ -8,7 +8,12 @@
   <title>N-Sim — Play Anyone, Anywhere</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="assets/icon.svg">
+  <link rel="apple-touch-icon" href="assets/icon-180.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="N-Sim">
+  <meta name="format-detection" content="telephone=no">
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
@@ -53,7 +58,7 @@
       <div class="story" id="story" aria-live="polite"></div>
       <div class="choices" id="choices"></div>
       <form class="input-row" id="input-row" autocomplete="off">
-        <input class="input" id="cmd" placeholder="What do you do? Type anything…" maxlength="500" enterkeyhint="send" aria-label="Your action">
+        <input class="input" id="cmd" placeholder="What do you do? Type anything…" maxlength="500" enterkeyhint="send" autocapitalize="sentences" autocorrect="on" spellcheck="true" aria-label="Your action">
         <button class="btn primary" id="send" type="submit">Send</button>
       </form>
       <nav class="tabs">

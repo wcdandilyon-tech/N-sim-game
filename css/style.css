@@ -202,3 +202,30 @@ label.field { display: block; margin: .9em 0 .35em; font-weight: 600; font-size:
 .steps-list { margin: .5em 0 .4em; padding-left: 1.3em; }
 .steps-list li { margin: .35em 0; }
 code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; background: var(--card2); padding: .05em .35em; border-radius: 5px; font-size: .88em; overflow-wrap: anywhere; }
+
+/* ---------- Phones & touch screens ---------- */
+#app { height: var(--app-h, 100dvh); }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+button, .btn, .chip, .choice, select, input, textarea, a { -webkit-tap-highlight-color: transparent; }
+input, select, textarea { font-size: max(16px, 1em); } /* 16px+ stops iPhones zooming in on focus */
+@media (pointer: coarse) {
+  button, .btn, .chip, .choice, select, label { touch-action: manipulation; }
+  .btn { min-height: 44px; }
+  .btn.small { min-height: 40px; padding: .5em .9em; }
+  .chip { padding: .55em .95em; min-height: 40px; }
+  .choice { min-height: 44px; padding: .6em .9em; }
+  .stepper button { width: 2.7em; height: 2.7em; }
+  .icon-btn { width: 2.8em; height: 2.8em; }
+  .toggle { padding: .85em; }
+  .toggle input { width: 1.4em; height: 1.4em; }
+  .tabs button { padding: .65em .2em; }
+  .item .acts { gap: .5em; }
+}
+@media (max-width: 380px) {
+  .hud .bars { width: 96px; }
+  .hud .money { font-size: .78em; }
+  .story { padding: .8em .8em 1.2em; }
+}
+.code-box { width: 100%; min-height: 9em; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px !important; word-break: break-all; }
+.hud .where small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#toast { top: calc(4.2em + env(safe-area-inset-top)); bottom: auto; } /* clear of the phone keyboard and the typing box */

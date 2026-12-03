@@ -3,6 +3,8 @@
   'use strict';
   const U = NS.U, D = NS.D, E = NS.E, W = NS.W, EV = NS.EV, O = NS.O;
   const UI = {};
+  /** 'artifact' when running inside the claude.ai page viewer, which blocks outside connections, downloads and history. */
+  UI.limited = typeof window !== 'undefined' && window.NSIM_ENV === 'artifact';
   const $ = (s, root) => (root || document).querySelector(s);
   const $$ = (s, root) => Array.from((root || document).querySelectorAll(s));
   const esc = U.esc;
@@ -14,9 +16,9 @@
   /* =========================================================
    * Preferences
    * ========================================================= */
-  UI.prefs = Object.assign({ theme: 'dark', textSize: 17, typewriter: true, wrapChoices: false }, safeJSON(localStorage.getItem(PREFS_KEY)) || {});
+  UI.prefs = Object.assign({ theme: 'dark', textSize: 17, typewriter: true, wrapChoices: false }, safeJSON(U.store.get(PREFS_KEY)) || {});
   function safeJSON(s) { try { return JSON.parse(s); } catch (e) { return null; } }
-  UI.savePrefs = function () { localStorage.setItem(PREFS_KEY, JSON.stringify(UI.prefs)); UI.applyPrefs(); };
+  UI.savePrefs = function () { U.store.set(PREFS_KEY, JSON.stringify(UI.prefs)); UI.applyPrefs(); };
   UI.applyPrefs = function () {
     document.documentElement.classList.toggle('light', UI.prefs.theme === 'light');
     document.documentElement.style.setProperty('--text-size', UI.prefs.textSize + 'px');
@@ -48,10 +50,24 @@
     $('#modal-extra').innerHTML = opts.extra || '';
     m.classList.remove('hidden');
     UI.modalName = opts.name || null;
+    // Phone back button closes the panel instead of leaving the game
+    if (!UI.limited && !(history.state && history.state.nsimModal)) { try { history.pushState({ nsimModal: 1 }, ''); } catch (e) { /* ignore */ } }
     if (opts.onMount) opts.onMount($('#modal-body'));
     $('#modal-body').scrollTop = 0;
   };
-  UI.closeModal = function () { $('#modal').classList.add('hidden'); UI.modalName = null; };
+  UI.closeModal = function () {
+    $('#modal').classList.add('hidden'); UI.modalName = null;
+    if (!UI.limited && history.state && history.state.nsimModal) { UI._expectPop = true; history.back(); }
+  };
+  UI.onPopState = function () {
+    const open = !$('#modal').classList.contains('hidden');
+    if (UI._expectPop) { // our own history.back(); a panel may have reopened meanwhile
+      UI._expectPop = false;
+      if (open) { try { history.pushState({ nsimModal: 1 }, ''); } catch (e) { /* ignore */ } }
+      return;
+    }
+    if (open) { $('#modal').classList.add('hidden'); UI.modalName = null; if (UI.screen === 'title') UI.renderTitle(); }
+  };
   UI.confirm = function (title, text, okLabel) {
     return new Promise((resolve) => {
       UI.modal(title, `<p style="line-height:1.5">${text}</p><div class="row" style="margin-top:1em"><button class="btn grow" data-c="no">Cancel</button><button class="btn primary grow" data-c="yes">${esc(okLabel || 'OK')}</button></div>`, {
@@ -70,13 +86,14 @@
    * Saves
    * ========================================================= */
   UI.Saves = {
-    all() { return safeJSON(localStorage.getItem(SAVES_KEY)) || {}; },
+    all() { return safeJSON(U.store.get(SAVES_KEY)) || {}; },
     write(all) {
-      try { localStorage.setItem(SAVES_KEY, JSON.stringify(all)); return true; } catch (e) {
-        // storage full: trim logs and retry
-        for (const k of Object.keys(all)) if (all[k].data && all[k].data.log) all[k].data.log = all[k].data.log.slice(-120);
-        try { localStorage.setItem(SAVES_KEY, JSON.stringify(all)); return true; } catch (e2) { UI.toast('⚠️ Storage full — export your save to keep it.'); return false; }
-      }
+      if (U.store.set(SAVES_KEY, JSON.stringify(all))) return true;
+      // storage full (or blocked): trim old story text and retry
+      for (const k of Object.keys(all)) if (all[k].data && all[k].data.log) all[k].data.log = all[k].data.log.slice(-120);
+      if (U.store.set(SAVES_KEY, JSON.stringify(all))) return true;
+      if (!UI._warnedStorage) { UI._warnedStorage = true; UI.toast('⚠️ This browser isn\'t keeping saves — use Menu → Copy save code to keep your game.', 4500); }
+      return false;
     },
     summary(s) { return `${s.player.name} · ${D.MODES[s.settings.mode].label} · ${s.world.location} · Day ${s.time.day} · Lv ${s.player.level}`; },
     save(slot, state, name) {
@@ -110,7 +127,7 @@
     const auto = UI.Saves.all().auto;
     $('#title-continue').classList.toggle('hidden', !auto);
     if (auto) $('#title-continue').innerHTML = `Continue<br><small style="opacity:.75">${esc(auto.summary)}</small>`;
-    $('#title-online').innerHTML = O.configured() ? `<span class="online-dot on"></span>AI narration ready: ${esc(O.label())}` : '<span class="online-dot"></span>Offline mode · optional AI narration (online or free local models) in Settings';
+    $('#title-online').innerHTML = UI.limited ? '<span class="online-dot"></span>Offline storyteller · this preview can\'t connect to AI services (see How to play)' : O.configured() ? `<span class="online-dot on"></span>AI narration ready: ${esc(O.label())}` : '<span class="online-dot"></span>Offline mode · optional AI narration (online or free local models) in Settings';
     UI.show('title');
   };
 
@@ -150,13 +167,13 @@
   };
 
   UI.startSetup = function (fresh) {
-    const draft = !fresh && safeJSON(localStorage.getItem(DRAFT_KEY));
+    const draft = !fresh && safeJSON(U.store.get(DRAFT_KEY));
     UI.cfg = draft && draft.player ? Object.assign(UI.defaultCfg(), draft) : UI.defaultCfg();
     UI.step = 0;
     UI.renderSetup();
     UI.show('setup');
   };
-  UI.saveDraft = function () { try { localStorage.setItem(DRAFT_KEY, JSON.stringify(UI.cfg)); } catch (e) { /* ignore */ } };
+  UI.saveDraft = function () { U.store.set(DRAFT_KEY, JSON.stringify(UI.cfg)); };
 
   UI.genreOfCfg = function () {
     const c = UI.cfg;
@@ -795,10 +812,12 @@
     const s = UI.state;
     const html = `<div class="list">
       <button class="btn" data-m="saves">💾 Save / Load</button>
-      ${s ? `<button class="btn" data-m="ai">${s.settings.online && O.configured() ? `✨ AI narration: ON · ${esc(O.label())}` : `📴 AI narration: OFF${O.configured() ? ` (tap to use ${esc(O.label())})` : ' (tap to set up)'}`}</button>` : ''}
+      ${s && !UI.limited ? `<button class="btn" data-m="ai">${s.settings.online && O.configured() ? `✨ AI narration: ON · ${esc(O.label())}` : `📴 AI narration: OFF${O.configured() ? ` (tap to use ${esc(O.label())})` : ' (tap to set up)'}`}</button>` : ''}
       <button class="btn" data-m="settings">⚙️ Settings &amp; AI narrator</button>
       <button class="btn" data-m="help">❓ How to play</button>
-      ${s ? `<button class="btn" data-m="export">⬇️ Export this game (file)</button>` : ''}
+      ${s ? `<button class="btn" data-m="copycode">📋 Copy save code (move to another device)</button>` : ''}
+      <button class="btn" data-m="pastecode">📥 Paste a save code</button>
+      ${s && !UI.limited ? `<button class="btn" data-m="export">⬇️ Export this game (file)</button>` : ''}
       <button class="btn" data-m="import">⬆️ Import a saved game (file)</button>
       ${s ? `<button class="btn" data-m="title">🏠 Back to title</button>` : ''}
       <button class="btn danger" data-m="new">✨ New story</button>
@@ -815,12 +834,81 @@
           return UI.openPanel('menu');
         }
         if (m === 'export') return UI.exportState();
+        if (m === 'copycode') return UI.copySaveCode();
+        if (m === 'pastecode') return UI.pasteSaveCodePanel();
         if (m === 'import') return $('#import-file', b).click();
         if (m === 'title') { UI.autosave(); UI.closeModal(); return UI.renderTitle(); }
         if (m === 'new') { if (!s || await UI.confirm('Start a new story?', 'Your current game is autosaved and can be continued later from Save / Load (until another game overwrites the autosave — save it to a slot to keep it).', 'New story')) { if (s) UI.Saves.save('prev', s, 'Previous game'); UI.closeModal(); UI.startSetup(true); } }
       });
       $('#import-file', b).onchange = (e) => UI.importFile(e.target.files[0]);
     }];
+  };
+
+  /* ----- Save codes: plain text you can copy/paste between phone and computer (no files needed) ----- */
+  const toB64 = (bytes) => { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(s); };
+  const fromB64 = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  UI.makeSaveCode = async function (state) {
+    const json = JSON.stringify({ nsim: 1, state });
+    const bytes = new TextEncoder().encode(json);
+    if (typeof CompressionStream !== 'undefined') {
+      try {
+        const buf = await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+        return 'NSIM1.' + toB64(new Uint8Array(buf));
+      } catch (e) { /* fall through */ }
+    }
+    return 'NSIM0.' + toB64(bytes);
+  };
+  UI.readSaveCode = async function (code) {
+    const t = String(code || '').trim().replace(/\s+/g, '');
+    let json;
+    if (/^[{\[]/.test(String(code).trim())) json = String(code).trim();
+    else if (t.startsWith('NSIM1.')) {
+      if (typeof DecompressionStream === 'undefined') throw new Error('This browser can\'t open compressed save codes — update it, or use a file.');
+      json = await new Response(new Blob([fromB64(t.slice(6))]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+    } else if (t.startsWith('NSIM0.')) json = new TextDecoder().decode(fromB64(t.slice(6)));
+    else throw new Error('That doesn\'t look like an N-Sim save code.');
+    const data = JSON.parse(json);
+    return data.state || data;
+  };
+  UI.copySaveCode = async function () {
+    const code = await UI.makeSaveCode(UI.state);
+    let copied = false;
+    try { if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(code); copied = true; } } catch (e) { copied = false; }
+    UI.modal('Save code', `<p class="hint">${copied ? '✅ Copied! ' : ''}Paste this code into N-Sim on any device (Menu → Paste a save code) to continue there. Keep it somewhere safe — a note or a message to yourself — as a backup.</p>
+      <textarea class="input code-box" id="code-out" readonly>${esc(code)}</textarea>
+      <div class="row" style="margin-top:.6em"><button class="btn primary grow" id="code-copy">📋 Copy</button></div>
+      <p class="hint">${Math.round(code.length / 1024)} KB of text.</p>`, {
+      onMount: (b) => {
+        const ta = $('#code-out', b);
+        $('#code-copy', b).onclick = async () => {
+          ta.focus(); ta.select(); ta.setSelectionRange(0, ta.value.length);
+          let ok = false;
+          try { if (navigator.clipboard) { await navigator.clipboard.writeText(ta.value); ok = true; } } catch (e) { ok = false; }
+          if (!ok) { try { ok = document.execCommand('copy'); } catch (e) { ok = false; } }
+          UI.toast(ok ? 'Copied.' : 'Select all the text and copy it.');
+        };
+      },
+    });
+  };
+  UI.pasteSaveCodePanel = function () {
+    UI.modal('Paste a save code', `<p class="hint">Paste a save code from Menu → Copy save code (on this or another device).</p>
+      <textarea class="input code-box" id="code-in" placeholder="NSIM1.…" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+      <div class="row" style="margin-top:.6em"><button class="btn primary grow" id="code-load">Load game</button></div>
+      <p class="hint" id="code-status"></p>`, {
+      onMount: (b) => {
+        $('#code-load', b).onclick = async () => {
+          const st = $('#code-status', b);
+          try {
+            const state = await UI.readSaveCode($('#code-in', b).value);
+            if (!UI.validateSave(state)) throw new Error('That code didn\'t contain a valid game.');
+            if (UI.state) UI.Saves.save('prev', UI.state, 'Previous game');
+            UI.loadState(state);
+            UI.autosave();
+            UI.toast('Game loaded.');
+          } catch (err) { st.textContent = '❌ ' + (err.message || 'Could not read that code.'); }
+        };
+      },
+    });
   };
 
   UI.exportState = function () {
@@ -856,7 +944,7 @@
       return `<div class="item"><div class="top"><b>${esc(sv ? sv.name : 'Empty slot ' + k)}</b>${sv ? `<span class="badge">${new Date(sv.savedAt).toLocaleString()}</span>` : ''}</div>
         ${sv ? `<div class="meta">${esc(sv.summary)}</div>` : ''}
         <div class="acts">${s && k !== 'auto' ? `<button class="btn small" data-save="${k}">Save here</button>` : ''}${sv ? `<button class="btn small" data-load="${k}">Load</button>` : ''}${sv && k !== 'auto' ? `<button class="btn small danger" data-del="${k}">Delete</button>` : ''}</div></div>`;
-    }).join('')}</div><p class="hint">Saves live in this browser. Use Menu → Export to keep a file backup or move your game to another device.</p>`;
+    }).join('')}</div><p class="hint">Saves live in this browser${UI.limited ? ' — and in this claude.ai preview they may not last' : ''}. To back up or move a game to another device, use Menu → <b>Copy save code</b>${UI.limited ? '' : ' or Export'}.</p>`;
     return ['Save / Load', html, (b) => {
       $$('[data-save]', b).forEach((x) => x.onclick = () => { if (UI.Saves.save(x.dataset.save, s, `${s.player.name} — Day ${s.time.day}`)) UI.toast('Saved.'); UI.openPanel('saves'); });
       $$('[data-load]', b).forEach((x) => x.onclick = () => { const st = UI.Saves.load(x.dataset.load); UI.loadState(U.deepClone(st)); UI.toast('Loaded.'); });
@@ -880,14 +968,14 @@
         <div class="toggle"><input type="checkbox" id="gs-cheats" ${s.settings.cheats ? 'checked' : ''}><label for="gs-cheats"><b>Cheats allowed</b></label></div>
         <div class="toggle"><input type="checkbox" id="gs-online" ${s.settings.online ? 'checked' : ''} ${O.configured() ? '' : 'disabled'}><label for="gs-online"><b>✨ Use AI narration</b><span class="hint">${O.configured() ? `Using ${esc(O.label())}. Falls back to offline narration automatically if anything fails.` : 'Set up a narrator below first.'}</span></label></div>
       </div>` : ''}
-      <div class="section"><h4>AI narration (optional)</h4>
+      ${UI.limited ? `<div class="section"><h4>AI narration</h4><div class="warnbox">This copy runs inside claude.ai, which doesn't let pages connect to outside services, so it uses the built-in offline storyteller (the full game). For AI narration (Gemini, Claude, Ollama…) and saves that always last, open the full version — see <b>How to play</b>.</div></div>` : `<div class="section"><h4>AI narration (optional)</h4>
         <p class="hint">The game is fully playable offline. An AI narrator writes richer scenes and understands anything you type — the rules, dice and numbers stay exactly the same. Pick a paid cloud model or a <b>free model that runs on your own device</b>.</p>
         <label class="field" for="ai-provider">Narrator</label>
         <select class="input" id="ai-provider">${Object.entries(O.PROVIDERS).map(([id, pv]) => `<option value="${id}" ${cfg.provider === id ? 'selected' : ''}>${esc(pv.label)}</option>`).join('')}</select>
         <div id="ai-fields">${UI.aiFields(cfg)}</div>
         <div class="row" style="margin-top:.7em"><button class="btn primary grow" id="api-save">Save</button><button class="btn grow" id="api-test">Test narrator</button>${cfg.provider === 'claude' && cfg.apiKey ? '<button class="btn danger" id="api-clear">Remove key</button>' : ''}</div>
         <p class="hint" id="api-status"></p>
-      </div>`;
+      </div>`}`;
     return ['Settings', html, (b) => {
       $('#pf-theme', b).onchange = (e) => { UI.prefs.theme = e.target.value; UI.savePrefs(); };
       $('#pf-size', b).oninput = (e) => { UI.prefs.textSize = +e.target.value; UI.savePrefs(); };
@@ -900,7 +988,7 @@
         $('#gs-cheats', b).onchange = (e) => { s.settings.cheats = e.target.checked; UI.autosave(); };
         $('#gs-online', b).onchange = (e) => { s.settings.online = e.target.checked; UI.autosave(); UI.renderHUD(); };
       }
-      UI.bindAiFields(b);
+      if (!UI.limited) UI.bindAiFields(b);
       const clr = $('#api-clear', b);
       if (clr) clr.onclick = () => { O.saveConfig({ apiKey: '' }); if (s) s.settings.online = false; UI.toast('Key removed.'); UI.openPanel('settings'); UI.renderHUD(); };
     }];
@@ -945,7 +1033,7 @@
             <li>Let the game connect: quit Ollama, then start it with <code>OLLAMA_ORIGINS="*" ollama serve</code><br><small>Windows PowerShell: <code>$env:OLLAMA_ORIGINS="*"; ollama serve</code></small></li>
             <li>Press <b>Find models</b>, pick one, then <b>Save</b> and <b>Test narrator</b>.</li>
           </ol>
-          <small>Playing on your phone? Start Ollama on your computer with <code>OLLAMA_HOST=0.0.0.0</code> too, and put <code>http://&lt;your computer's IP&gt;:11434</code> below (same Wi-Fi).</small>
+          <small><b>Playing on your phone?</b> Phones can't run Ollama, but can use the one on your computer (same Wi-Fi): start it with <code>OLLAMA_HOST=0.0.0.0 OLLAMA_ORIGINS="*" ollama serve</code>, then in the game's folder on the computer run <code>python3 -m http.server 8000</code> and open <code>http://&lt;computer's IP&gt;:8000</code> on your phone. Put <code>http://&lt;computer's IP&gt;:11434</code> below. (Opened from an https address instead, browsers block the connection — for the easiest phone setup, use an online service like Google Gemini.)</small>
         </div>
         <label class="field" for="ai-url">Ollama address</label>
         <input class="input" id="ai-url" placeholder="http://localhost:11434" value="${esc(cfg.ollamaUrl)}">
@@ -1077,6 +1165,7 @@
       <p><b>Growing stronger.</b> Train at gyms, libraries, studios (see Map), earn XP to level up, and spend stat points in the Character panel. With cheats on you can max out instantly (/max).</p>
       <p><b>Time & energy.</b> Days have 4 parts. Big actions take time and energy. Rest or sleep at home to recover.</p>
       <p><b>Commands:</b> help · stats · inventory · map · journal · people · /max · /money 1000 · /heal · /points 5 · /stat cha 20 · /autowin · /energy · /unlimited · /love (target max affection) · /complete · /nsfw on|off · /difficulty easy|medium|hard</p>
+      <p><b>On your phone.</b> Open the game's web address in your phone's browser, then use <i>Add to Home Screen</i> (Safari: Share button → Add to Home Screen; Chrome: ⋮ menu → Add to Home screen / Install) so it opens like an app and keeps working offline. Move a game between devices with Menu → <b>Copy save code</b> / <b>Paste a save code</b>.${UI.limited ? ' <i>This copy is a preview running inside claude.ai: it uses the offline storyteller, and its saves may not last — copy a save code now and then.</i>' : ''}</p>
       <p><b>Offline vs AI narration.</b> Everything works offline. In Settings you can add an AI narrator: <b>online</b> — Claude, or other services like Google Gemini, Groq and OpenRouter (several have free tiers) — or a <b>free local model</b> (Ollama, LM Studio, or one that runs right in your browser). Turn it on or off anytime from the ☰ menu. The same rules and dice apply; the AI writes the scenes, handles any creative action, and can invent new characters and places.</p>
     </div>`;
     return ['How to play', html, null];
@@ -1119,6 +1208,20 @@
         if (c) UI.act(c.intent || c.text || c.label);
       }
     });
+    window.addEventListener('popstate', UI.onPopState);
+    // Keep the typing box above the on-screen keyboard on phones
+    if (window.visualViewport) {
+      const vv = window.visualViewport;
+      const fit = () => {
+        document.documentElement.style.setProperty('--app-h', Math.round(vv.height) + 'px');
+        if (document.activeElement && document.activeElement.id === 'cmd') {
+          window.scrollTo(0, 0);
+          const st = $('#story'); st.scrollTop = st.scrollHeight;
+        }
+      };
+      vv.addEventListener('resize', fit);
+      fit();
+    }
     window.addEventListener('online', () => UI.renderHUD());
     window.addEventListener('offline', () => UI.renderHUD());
     UI.renderTitle();

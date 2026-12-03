@@ -145,5 +145,13 @@
   U.wordsIn = (text) => String(text || '').toLowerCase().match(/[a-z0-9']+/g) || [];
   U.has = (text, re) => re.test(String(text || '').toLowerCase());
 
+  /** Browser storage that never throws: falls back to memory when storage is blocked or full. */
+  const mem = {};
+  U.store = {
+    get(k) { try { const v = localStorage.getItem(k); return v != null ? v : (k in mem ? mem[k] : null); } catch (e) { return k in mem ? mem[k] : null; } },
+    set(k, v) { mem[k] = String(v); try { localStorage.setItem(k, String(v)); return true; } catch (e) { return false; } },
+    remove(k) { delete mem[k]; try { localStorage.removeItem(k); } catch (e) { /* ignore */ } },
+  };
+
   NS.U = U;
 })(typeof window !== 'undefined' ? (window.NS = window.NS || {}) : (globalThis.NS = globalThis.NS || {}));

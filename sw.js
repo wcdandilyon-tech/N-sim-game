@@ -1,10 +1,10 @@
 /* N-Sim service worker: caches the whole game so it works offline once loaded. */
-const CACHE = 'nsim-v2';
+const CACHE = 'nsim-v3';
 const CDN_CACHE = 'nsim-cdn-v1';
 // AI libraries loaded from CDNs: cached so AI narration libraries also load offline after first use.
 const CDN_HOSTS = ['esm.sh', 'esm.run', 'cdn.jsdelivr.net'];
 const FILES = [
-  './', 'index.html', 'manifest.webmanifest', 'assets/icon.svg', 'css/style.css',
+  './', 'index.html', 'manifest.webmanifest', 'assets/icon.svg', 'assets/icon-180.png', 'assets/icon-192.png', 'assets/icon-512.png', 'css/style.css',
   'js/util.js', 'js/data.js', 'js/text.js', 'js/world.js', 'js/events.js', 'js/parser.js', 'js/engine.js', 'js/online.js', 'js/ui.js', 'js/main.js',
 ];
 

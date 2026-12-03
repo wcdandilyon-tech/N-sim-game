@@ -48,7 +48,7 @@
   O.cloudPreset = (id) => O.CLOUD_PRESETS.find((p) => p.id === id) || O.CLOUD_PRESETS[0];
   O.config = function () {
     let saved = {};
-    try { saved = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch (e) { saved = {}; }
+    try { saved = JSON.parse(U.store.get(KEY) || '{}') || {}; } catch (e) { saved = {}; }
     const c = Object.assign({}, DEFAULTS, saved);
     if (!O.PROVIDERS[c.provider]) c.provider = 'claude';
     if (!c.webllmModel) c.webllmModel = O.WEBLLM_DEFAULT;
@@ -71,12 +71,15 @@
   };
   O.saveConfig = function (cfg) {
     let saved = {};
-    try { saved = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch (e) { saved = {}; }
-    localStorage.setItem(KEY, JSON.stringify(Object.assign(saved, cfg)));
+    try { saved = JSON.parse(U.store.get(KEY) || '{}') || {}; } catch (e) { saved = {}; }
+    U.store.set(KEY, JSON.stringify(Object.assign(saved, cfg)));
   };
   O.isLocal = (cfg) => !!O.PROVIDERS[(cfg || O.config()).provider].local;
   /** Is a narrator set up (key for Claude, server + model for local servers, a model for in-browser)? */
+  /** The claude.ai page viewer blocks connections to outside services, so AI narration is off there. */
+  O.blocked = () => typeof window !== 'undefined' && window.NSIM_ENV === 'artifact';
   O.configured = function () {
+    if (O.blocked()) return false;
     const c = O.config();
     if (c.provider === 'claude') return !!c.apiKey;
     if (c.provider === 'ollama') return !!(c.localUrl && c.localModel);
