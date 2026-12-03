@@ -110,7 +110,7 @@
     const auto = UI.Saves.all().auto;
     $('#title-continue').classList.toggle('hidden', !auto);
     if (auto) $('#title-continue').innerHTML = `Continue<br><small style="opacity:.75">${esc(auto.summary)}</small>`;
-    $('#title-online').innerHTML = O.configured() ? `<span class="online-dot on"></span>AI narration ready: ${esc(O.label())}` : '<span class="online-dot"></span>Offline mode · optional AI narration (Claude or a free local model) in Settings';
+    $('#title-online').innerHTML = O.configured() ? `<span class="online-dot on"></span>AI narration ready: ${esc(O.label())}` : '<span class="online-dot"></span>Offline mode · optional AI narration (online or free local models) in Settings';
     UI.show('title');
   };
 
@@ -286,7 +286,7 @@
       <div class="toggle"><input type="checkbox" id="f-nsfw" data-bind="nsfw" ${c.nsfw ? 'checked' : ''}><label for="f-nsfw"><b>🔞 Mature mode (18+)</b><span class="hint">Adult themes, strong language and steamy romance between adults (scenes stay non-graphic and fade out). All characters are adults.</span></label></div>
       <div class="toggle"><input type="checkbox" id="f-poly" data-bind="poly" ${c.poly ? 'checked' : ''}><label for="f-poly"><b>Open relationships</b><span class="hint">Date more than one person without jealousy drama.</span></label></div>
       <div class="toggle"><input type="checkbox" id="f-cheat" data-bind="cheats" ${c.cheats ? 'checked' : ''}><label for="f-cheat"><b>Allow cheats</b><span class="hint">Max stats, money, auto-success and more from the Character panel or commands like /max.</span></label></div>
-      <div class="toggle"><input type="checkbox" id="f-online" data-bind="online" ${c.online ? 'checked' : ''} ${O.configured() ? '' : 'disabled'}><label for="f-online"><b>✨ AI narration</b><span class="hint">${O.configured() ? `${esc(O.label())} writes the story and handles anything you type, with the same rules and dice. Falls back to offline narration automatically.` : 'Set up Claude or a free local model in Settings (title screen) to enable. Offline mode is fully playable without it.'}</span></label></div>
+      <div class="toggle"><input type="checkbox" id="f-online" data-bind="online" ${c.online ? 'checked' : ''} ${O.configured() ? '' : 'disabled'}><label for="f-online"><b>✨ AI narration</b><span class="hint">${O.configured() ? `${esc(O.label())} writes the story and handles anything you type, with the same rules and dice. Falls back to offline narration automatically.` : 'Set up an AI narrator in Settings (title screen) to enable — online services like Google Gemini have free tiers, or run a free model on your own device. Offline mode is fully playable without it.'}</span></label></div>
 
       <div class="summary">
         <b>${esc(p.name || 'Alex')}</b>${p.role ? `, ${esc(p.role)}` : ''} · ${esc(D.MODES[c.mode].label)}<br>
@@ -795,7 +795,8 @@
     const s = UI.state;
     const html = `<div class="list">
       <button class="btn" data-m="saves">💾 Save / Load</button>
-      <button class="btn" data-m="settings">⚙️ Settings${s ? ' & online mode' : ''}</button>
+      ${s ? `<button class="btn" data-m="ai">${s.settings.online && O.configured() ? `✨ AI narration: ON · ${esc(O.label())}` : `📴 AI narration: OFF${O.configured() ? ` (tap to use ${esc(O.label())})` : ' (tap to set up)'}`}</button>` : ''}
+      <button class="btn" data-m="settings">⚙️ Settings &amp; AI narrator</button>
       <button class="btn" data-m="help">❓ How to play</button>
       ${s ? `<button class="btn" data-m="export">⬇️ Export this game (file)</button>` : ''}
       <button class="btn" data-m="import">⬆️ Import a saved game (file)</button>
@@ -806,6 +807,13 @@
       $$('[data-m]', b).forEach((x) => x.onclick = async () => {
         const m = x.dataset.m;
         if (m === 'saves' || m === 'settings' || m === 'help') return UI.openPanel(m);
+        if (m === 'ai') {
+          if (!O.configured()) return UI.openPanel('settings');
+          s.settings.online = !s.settings.online;
+          UI.autosave(); UI.renderHUD();
+          UI.toast(s.settings.online ? `AI narration on: ${O.label()}` : 'AI narration off — using the offline storyteller.');
+          return UI.openPanel('menu');
+        }
         if (m === 'export') return UI.exportState();
         if (m === 'import') return $('#import-file', b).click();
         if (m === 'title') { UI.autosave(); UI.closeModal(); return UI.renderTitle(); }
@@ -900,7 +908,7 @@
 
   /** Settings fields for the chosen narrator. */
   UI.aiFields = function (cfg) {
-    const timeField = `<label class="field" for="ai-timeout">Max wait per turn (seconds)</label><input class="input" id="ai-timeout" type="number" min="20" max="900" value="${cfg.localTimeout}"><p class="hint">Local models on a laptop CPU can take a while. Turns that run out of time use offline narration.</p>`;
+    const timeField = `<label class="field" for="ai-timeout">Max wait per turn (seconds)</label><input class="input" id="ai-timeout" type="number" min="20" max="900" value="${cfg.localTimeout}"><p class="hint">${cfg.provider === 'cloud' ? 'Busy free tiers can be slow at times.' : 'Local models on a laptop CPU can take a while.'} Turns that run out of time use offline narration.</p>`;
     const modelPicker = (placeholder) => `
       <label class="field" for="ai-lmodel">Model</label>
       <div class="row"><input class="input grow" id="ai-lmodel" list="ai-models" placeholder="${esc(placeholder)}" value="${esc(cfg.localModel)}"><button class="btn" id="ai-find">Find models</button></div>
@@ -914,6 +922,19 @@
         <select class="input" id="api-model">${O.MODELS.map((m) => `<option value="${m.id}" ${cfg.model === m.id ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select>
         <label class="field" for="api-effort">Response depth</label>
         <select class="input" id="api-effort">${[['low', 'Quick (recommended)'], ['medium', 'Balanced'], ['high', 'Thoughtful (slower)']].map(([v, l]) => `<option value="${v}" ${cfg.effort === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+    }
+    if (cfg.provider === 'cloud') {
+      const pr = O.cloudPreset(cfg.cloudPreset);
+      return `
+        <label class="field" for="ai-preset">Service</label>
+        <select class="input" id="ai-preset">${O.CLOUD_PRESETS.map((x) => `<option value="${x.id}" ${x.id === pr.id ? 'selected' : ''}>${esc(x.label)}${x.free ? ' — free tier' : ''}</option>`).join('')}</select>
+        <p class="hint">${esc(pr.note)}${pr.keyUrl ? ` Get a key: <a href="${esc(pr.keyUrl)}" target="_blank" rel="noopener">${esc(pr.keyUrl.replace(/^https:\/\//, '').replace(/\/$/, ''))}</a>` : ''}</p>
+        ${pr.id === 'custom' ? `<label class="field" for="ai-curl">Base URL</label><input class="input" id="ai-curl" placeholder="https://…/v1" value="${esc(cfg.cloudUrl)}">` : ''}
+        <label class="field" for="ai-ckey">API key</label>
+        <input class="input" id="ai-ckey" type="password" autocomplete="off" placeholder="Paste your ${esc(pr.label)} key" value="${esc(cfg.localKey)}">
+        ${modelPicker(pr.hint)}
+        <p class="hint">Press <b>Find models</b> after pasting your key to see what your account can use. Free tiers have daily/minute limits; when you hit one, that turn simply uses offline narration. Your key is stored only in this browser and sent only to ${esc(pr.id === 'custom' ? 'that service' : pr.label)}.</p>
+        ${timeField}`;
     }
     if (cfg.provider === 'ollama') {
       return `
@@ -957,6 +978,12 @@
       <div class="row" style="margin-top:.6em"><button class="btn" id="ai-wload" ${gpu ? '' : 'disabled'}>⬇️ Download &amp; load model now</button></div>`;
   };
 
+  UI.unreachableHint = function (err) {
+    if (!err || !err.unreachable) return '';
+    if (O.config().provider === 'cloud') return navigator.onLine === false ? ' — you appear to be offline.' : ' — check your internet connection. Some services don\'t allow games running in a web page to call them directly; Google Gemini does, so try it if this one keeps failing.';
+    return ' — is it running? If it is, it may be blocking this page: follow the "let the game connect" step above.';
+  };
+
   UI.bindAiFields = function (b) {
     const s = UI.state;
     const st = $('#api-status', b);
@@ -968,16 +995,28 @@
       if (provider === 'ollama') Object.assign(patch, { ollamaUrl: v('#ai-url'), ollamaModel: v('#ai-lmodel') });
       if (provider === 'openai') Object.assign(patch, { openaiUrl: v('#ai-url'), openaiModel: v('#ai-lmodel'), openaiKey: v('#ai-lkey') });
       if (provider === 'webllm') patch.webllmModel = v('#ai-wmodel');
+      if (provider === 'cloud') {
+        const c = O.config();
+        const preset = v('#ai-preset') || c.cloudPreset;
+        patch.cloudPreset = preset;
+        if ($('#ai-curl', b)) patch.cloudUrl = v('#ai-curl');
+        if ($('#ai-ckey', b)) patch.cloudKeys = Object.assign({}, c.cloudKeys, { [preset]: v('#ai-ckey') });
+        if ($('#ai-lmodel', b)) patch.cloudModels = Object.assign({}, c.cloudModels, { [preset]: v('#ai-lmodel') });
+      }
       if ($('#ai-timeout', b)) patch.localTimeout = U.clamp(parseInt(v('#ai-timeout'), 10) || 180, 20, 900);
       for (const k of Object.keys(patch)) if (patch[k] === undefined) delete patch[k];
       return patch;
     };
     const save = () => { O.saveConfig(read()); UI.renderHUD(); };
     $('#ai-provider', b).onchange = () => { O.saveConfig({ provider: $('#ai-provider', b).value }); UI.openPanel('settings'); UI.renderHUD(); };
+    const presetSel = $('#ai-preset', b);
+    if (presetSel) presetSel.onchange = () => { O.saveConfig({ cloudPreset: presetSel.value }); UI.openPanel('settings'); };
     $('#api-save', b).onclick = () => {
       save();
       const c = O.config();
       if (c.provider === 'ollama' && !c.ollamaModel) { st.textContent = 'Saved. Pick a model (press Find models) to finish setting up Ollama.'; return; }
+      if (c.provider === 'cloud' && !c.localKey) { st.textContent = 'Saved. Paste your API key to finish setting up.'; return; }
+      if (c.provider === 'cloud' && !c.localModel) { st.textContent = 'Saved. Press Find models and pick a model to finish setting up.'; return; }
       UI.toast(O.configured() ? `Saved — narrator: ${O.label()}` : 'Saved.');
       UI.openPanel('settings');
     };
@@ -986,14 +1025,14 @@
       save();
       st.textContent = 'Looking for models…';
       try {
-        const models = await O.listLocalModels();
+        const models = await O.listModels();
         $('#ai-models', b).innerHTML = models.map((m) => `<option value="${esc(m)}">`).join('');
         const inp = $('#ai-lmodel', b);
         if (models.length && !inp.value) inp.value = models[0];
         save();
         st.innerHTML = models.length ? `✅ Found ${models.length} model${models.length > 1 ? 's' : ''}: ${models.slice(0, 8).map((m) => `<code>${esc(m)}</code>`).join(', ')}${models.length > 8 ? '…' : ''}. Tap the Model box to choose.` : '⚠️ Connected, but no models are installed yet. Download one first (see the steps above).';
       } catch (err) {
-        st.textContent = '❌ ' + O.describeError(err) + (err.unreachable ? ' — is it running? If it is, it may be blocking this page: follow the "let the game connect" step above.' : '');
+        st.textContent = '❌ ' + O.describeError(err) + UI.unreachableHint(err);
       }
     };
     const wload = $('#ai-wload', b);
@@ -1021,7 +1060,7 @@
         st.innerHTML = `✅ Works! (${((Date.now() - t0) / 1000).toFixed(1)}s) Sample: <i>${esc(String(data.narration || '').slice(0, 160))}…</i>`;
         if (s && !s.settings.online) { s.settings.online = true; UI.autosave(); UI.renderHUD(); UI.toast('AI narration turned on for this game.'); }
       } catch (err) {
-        st.textContent = '❌ ' + O.describeError(err) + (err.unreachable ? ' — is it running? If it is, it may be blocking this page: follow the "let the game connect" step above.' : '');
+        st.textContent = '❌ ' + O.describeError(err) + UI.unreachableHint(err);
       }
       clearInterval(tick);
       O.statusHandler = null;
@@ -1038,7 +1077,7 @@
       <p><b>Growing stronger.</b> Train at gyms, libraries, studios (see Map), earn XP to level up, and spend stat points in the Character panel. With cheats on you can max out instantly (/max).</p>
       <p><b>Time & energy.</b> Days have 4 parts. Big actions take time and energy. Rest or sleep at home to recover.</p>
       <p><b>Commands:</b> help · stats · inventory · map · journal · people · /max · /money 1000 · /heal · /points 5 · /stat cha 20 · /autowin · /energy · /unlimited · /love (target max affection) · /complete · /nsfw on|off · /difficulty easy|medium|hard</p>
-      <p><b>Offline vs AI narration.</b> Everything works offline. In Settings you can add an AI narrator — Claude (with your API key) or a <b>free local model</b> (Ollama, LM Studio, or one that runs right in your browser). The same rules and dice apply; the AI writes the scenes, handles any creative action, and can invent new characters and places.</p>
+      <p><b>Offline vs AI narration.</b> Everything works offline. In Settings you can add an AI narrator: <b>online</b> — Claude, or other services like Google Gemini, Groq and OpenRouter (several have free tiers) — or a <b>free local model</b> (Ollama, LM Studio, or one that runs right in your browser). Turn it on or off anytime from the ☰ menu. The same rules and dice apply; the AI writes the scenes, handles any creative action, and can invent new characters and places.</p>
     </div>`;
     return ['How to play', html, null];
   };

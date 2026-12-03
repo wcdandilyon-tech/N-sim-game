@@ -372,7 +372,61 @@ async function localTests() {
   console.log('  ✓ local models: Ollama + OpenAI-compatible servers, messy replies, unreachable server');
 }
 
-onlineTests().then(localTests).catch((e) => { failures++; console.error('  ✗ online/local mode\n   ', e && e.stack); }).finally(() => {
+async function cloudTests() {
+  // Online OpenAI-compatible services (Gemini-style behaviour) behind a stubbed fetch.
+  const calls = [];
+  let mode = 'ok';
+  const turnJSON = JSON.stringify({ narration: 'CLOUD: the café hums around you.', check: { stat: 'none', dc: 0, success: true }, effects: {}, choices: ['Order a coffee'] });
+  const reply = (status, obj) => ({ ok: status < 300, status, statusText: String(status), text: async () => JSON.stringify(obj) });
+  const fakeFetch = async (url, init) => {
+    const body = init && init.body ? JSON.parse(init.body) : null;
+    const auth = init && init.headers && init.headers.Authorization;
+    calls.push({ url, body, auth });
+    if (auth !== 'Bearer good-key') return reply(400, [{ error: { code: 400, message: 'Please pass a valid API key', status: 'INVALID_ARGUMENT' } }]);
+    if (url.endsWith('/models')) return reply(200, { object: 'list', data: [{ id: 'models/text-embedding-004' }, { id: 'models/gemini-pro-lite' }, { id: 'models/gemini-flash' }, { id: 'models/imagen-3' }] });
+    if (mode === 'rate') return reply(429, { error: { message: 'Resource has been exhausted (e.g. check quota).' } });
+    if (body.response_format) return reply(400, { error: { message: 'Invalid JSON payload: additionalProperties is not supported' } });
+    return reply(200, { choices: [{ message: { content: turnJSON }, finish_reason: 'stop' }] });
+  };
+  const NS = load(44, { online: true, globals: { fetch: fakeFetch, setTimeout, clearTimeout, AbortController } });
+  const { E, O } = NS;
+  O.saveConfig({ provider: 'cloud', cloudPreset: 'gemini', cloudKeys: { gemini: 'bad-key' } });
+  assert(!O.configured(), 'needs a model too');
+  // Wrong key: clear message, and it must NOT be mistaken for a schema problem
+  await assert.rejects(O.listModels(), /rejected the API key/);
+  O.saveConfig({ cloudModels: { gemini: 'gemini-flash' } });
+  assert(O.configured() && O.available());
+  const s = E.newGame({ mode: 'dating', online: true, location: 'Paris', player: { name: 'Cloud' } });
+  const r0 = await O.turn(s, 'look around');
+  assert(/rejected the API key/.test(r0.offlineReason || ''), 'bad key reason: ' + r0.offlineReason);
+  assert(!O._noSchema['https://generativelanguage.googleapis.com/v1beta/openai'], 'bad key did not disable structured output');
+  // Good key: models listed without "models/" prefix, non-chat models hidden, preferred ones first
+  O.saveConfig({ cloudKeys: { gemini: 'good-key', groq: 'groq-key' } });
+  const models = Array.from(await O.listModels());
+  assert.deepStrictEqual(models, ['gemini-flash', 'gemini-pro-lite']);
+  const r1 = await O.turn(s, 'I order a coffee and smile at the barista');
+  assert(r1.online, 'cloud turn used AI: ' + r1.offlineReason);
+  const chats = calls.filter((c) => c.url.endsWith('/chat/completions'));
+  assert(chats[chats.length - 1].url === 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');
+  assert(!chats[chats.length - 1].body.response_format && chats[chats.length - 2].body.response_format, 'schema rejection fell back to prompt-only JSON');
+  assert(chats[chats.length - 1].body.max_tokens >= 4000, 'cloud models get room for reasoning');
+  // Rate limit: friendly reason, offline fallback, state valid
+  mode = 'rate';
+  const r2 = await O.turn(s, 'go to the park');
+  assert(/rate limit/.test(r2.offlineReason || ''), 'rate reason: ' + r2.offlineReason);
+  validate(NS, s, 'cloud rate limit');
+  // Keys and models are remembered per service
+  O.saveConfig({ cloudPreset: 'groq' });
+  assert.strictEqual(O.config().localKey, 'groq-key');
+  assert.strictEqual(O.config().localUrl, 'https://api.groq.com/openai/v1');
+  assert(!O.configured(), 'groq still needs a model');
+  O.saveConfig({ cloudPreset: 'gemini' });
+  assert.strictEqual(O.config().localKey, 'good-key');
+  assert(/Google Gemini · gemini-flash/.test(O.label()));
+  console.log('  ✓ online services: presets, model lists, bad keys, schema fallback, rate limits');
+}
+
+onlineTests().then(localTests).then(cloudTests).catch((e) => { failures++; console.error('  ✗ online/local mode\n   ', e && e.stack); }).finally(() => {
   if (failures) { console.error(`\n${failures} test(s) failed`); process.exit(1); }
   console.log('\nAll tests passed.');
 });

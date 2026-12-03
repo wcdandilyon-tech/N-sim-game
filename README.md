@@ -43,19 +43,24 @@ Type what you want in plain words, or tap a suggestion:
 | Narrator | Cost | Setup |
 |---|---|---|
 | **Claude** | Paid (your Anthropic API key) | Paste a key from [console.anthropic.com](https://console.anthropic.com/). Best writing. |
+| **Other online AI** | Several have free tiers | Pick a service: **Google Gemini** (free tier, key from [aistudio.google.com/apikey](https://aistudio.google.com/apikey)), **OpenRouter** (free models end in `:free`), **Groq**, **Cerebras** or **Mistral** (free tiers), **OpenAI** or **DeepSeek** (paid), or any other OpenAI-compatible service. Paste your key, press **Find models**, pick one, then **Save**. Free tiers have rate limits; a turn that hits one uses offline narration. |
 | **Ollama** | Free, runs on your computer | Install [Ollama](https://ollama.com/download), run `ollama pull llama3.2` (or `qwen2.5:7b` / `gemma3` for better stories), then start it with `OLLAMA_ORIGINS="*" ollama serve` so the game is allowed to connect (PowerShell: `$env:OLLAMA_ORIGINS="*"; ollama serve`). In Settings press **Find models**, then **Save**. |
 | **LM Studio / llama.cpp / Jan / KoboldCpp** | Free, runs on your computer | Start the app's OpenAI-compatible local server (LM Studio: `http://localhost:1234/v1`) and allow browser (CORS) access in its server settings. Enter the address in Settings. |
 | **In-browser model** (experimental) | Free, no install | Pick a model (about 0.9–5 GB) and press **Download & load**. It downloads once and then runs on your device's graphics chip, even offline. Needs a browser with WebGPU (recent desktop Chrome or Edge, some phones). |
 
 To play on your phone with a computer's local model, start Ollama with `OLLAMA_HOST=0.0.0.0` as well, then enter `http://<computer's IP>:11434` in Settings (both devices on the same Wi-Fi).
 
+Gemini is confirmed to accept calls straight from a web page. If another service won't connect from the browser, that service may not allow direct calls from web pages; try Gemini instead.
+
+You can switch AI narration on or off anytime from the in-game ☰ menu.
+
 Whichever narrator you pick:
 
 - **Same rules:** the offline engine still handles every dice roll, stat, relationship meter, money change and time step, and it limits every change the AI suggests to sensible sizes. A small local model can't break your game.
 - **What the AI adds:** it writes the scenes, handles any creative action (using real pre-rolled dice), and can bring in new characters and places.
 - **Automatic fallback:** if a turn fails (server not running, too slow, unreadable reply, model declines), that turn quietly uses offline narration. The "Max wait per turn" setting controls how long to wait for slow local models.
-- **Privacy:** local models keep everything on your device. A Claude key is stored only in this browser and sent only to Anthropic's API; usage is billed to your Anthropic account. Don't enter a key on a shared computer.
-- **Content rules:** every narrator gets the same in-game rules: all characters are adults, consent is respected, and mature mode stays non-graphic. Claude also follows Anthropic's usage policies, so some requests may be toned down or declined.
+- **Privacy:** local models keep everything on your device. API keys are stored only in this browser and sent only to the service they belong to; paid usage is billed to your account with that service. Don't enter a key on a shared computer.
+- **Content rules:** every narrator gets the same in-game rules: all characters are adults, consent is respected, and mature mode stays non-graphic. Online services also apply their own usage policies, so some requests may be toned down or declined.
 - **Quality:** smaller free models (1–4B) write simpler scenes and sometimes misread the situation. 7–8B models are noticeably better if your computer can run them.
 
 ## Development
@@ -72,7 +77,7 @@ js/world.js         genre detection, town & character generation
 js/events.js        random events, goals, quests
 js/parser.js        natural-language → intent parser
 js/engine.js        the rules: actions, checks, relationships, dates, combat, time
-js/online.js        optional AI narrator: Claude, Ollama, OpenAI-compatible servers, WebLLM
+js/online.js        optional AI narrator: Claude, online OpenAI-compatible services, Ollama, local servers, WebLLM
 js/ui.js, main.js   interface
 sw.js               offline cache when hosted
 tests/              headless tests

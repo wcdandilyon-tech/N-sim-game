@@ -19,6 +19,7 @@
   /** Narrator back-ends. Claude runs in the cloud with your API key; the others are free and run on your own hardware. */
   O.PROVIDERS = {
     claude: { label: 'Claude (cloud, your Anthropic API key)', short: 'Claude', local: false },
+    cloud: { label: 'Other online AI — Google Gemini, Groq, OpenRouter… (some have free tiers)', short: 'Online AI', local: false },
     ollama: { label: 'Ollama (free, runs on your computer)', short: 'Ollama', local: true, defaultUrl: 'http://localhost:11434' },
     openai: { label: 'LM Studio / llama.cpp / Jan / KoboldCpp (free, OpenAI-compatible server)', short: 'Local server', local: true, defaultUrl: 'http://localhost:1234/v1' },
     webllm: { label: 'In-browser model (free, no install, needs WebGPU) — experimental', short: 'In-browser', local: true },
@@ -29,7 +30,22 @@
     ollamaUrl: 'http://localhost:11434', ollamaModel: '',
     openaiUrl: 'http://localhost:1234/v1', openaiModel: '', openaiKey: '',
     localTimeout: 180, webllmModel: '',
+    cloudPreset: 'gemini', cloudUrl: '', cloudModels: {}, cloudKeys: {},
   };
+
+  /** Online services with OpenAI-compatible APIs. Model lists come live from each service ("Find models"),
+   *  so new models show up without updating the game. Free tiers are set by each service and can change. */
+  O.CLOUD_PRESETS = [
+    { id: 'gemini', label: 'Google Gemini', url: 'https://generativelanguage.googleapis.com/v1beta/openai', keyUrl: 'https://aistudio.google.com/apikey', free: true, browserOk: true, prefer: /flash/i, hint: 'e.g. gemini-2.5-flash', note: 'Free tier with a Google account. Works straight from the browser.' },
+    { id: 'openrouter', label: 'OpenRouter', url: 'https://openrouter.ai/api/v1', keyUrl: 'https://openrouter.ai/keys', free: true, prefer: /:free$/i, hint: 'e.g. a model ending in :free', note: 'One key for hundreds of models; models ending in ":free" cost nothing (daily limits apply).' },
+    { id: 'groq', label: 'Groq', url: 'https://api.groq.com/openai/v1', keyUrl: 'https://console.groq.com/keys', free: true, prefer: /llama|versatile|70b/i, hint: 'e.g. a Llama model', note: 'Very fast open models; free tier with rate limits.' },
+    { id: 'cerebras', label: 'Cerebras', url: 'https://api.cerebras.ai/v1', keyUrl: 'https://cloud.cerebras.ai/', free: true, prefer: /llama|qwen|70b/i, hint: 'e.g. a Llama model', note: 'Very fast open models; free tier with rate limits.' },
+    { id: 'mistral', label: 'Mistral', url: 'https://api.mistral.ai/v1', keyUrl: 'https://console.mistral.ai/api-keys', free: true, prefer: /small|medium/i, hint: 'e.g. mistral-small-latest', note: 'Free experiment plan available; paid plans for heavier use.' },
+    { id: 'openai', label: 'OpenAI', url: 'https://api.openai.com/v1', keyUrl: 'https://platform.openai.com/api-keys', free: false, prefer: /mini/i, hint: 'e.g. a "mini" model', note: 'Paid, billed to your OpenAI account.' },
+    { id: 'deepseek', label: 'DeepSeek', url: 'https://api.deepseek.com', keyUrl: 'https://platform.deepseek.com/api_keys', free: false, prefer: /chat/i, hint: 'e.g. deepseek-chat', note: 'Paid but inexpensive.' },
+    { id: 'custom', label: 'Other (any OpenAI-compatible service)', url: '', keyUrl: '', free: false, prefer: null, hint: 'model id', note: 'Enter the service\'s OpenAI-compatible base URL (usually ends in /v1).' },
+  ];
+  O.cloudPreset = (id) => O.CLOUD_PRESETS.find((p) => p.id === id) || O.CLOUD_PRESETS[0];
   O.config = function () {
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch (e) { saved = {}; }
@@ -37,10 +53,20 @@
     if (!O.PROVIDERS[c.provider]) c.provider = 'claude';
     if (!c.webllmModel) c.webllmModel = O.WEBLLM_DEFAULT;
     c.localTimeout = U.clamp(parseInt(c.localTimeout, 10) || 180, 20, 900);
-    // Convenience view of the active local server's settings
-    c.localUrl = c.provider === 'ollama' ? (c.ollamaUrl || DEFAULTS.ollamaUrl) : (c.openaiUrl || DEFAULTS.openaiUrl);
-    c.localModel = c.provider === 'ollama' ? c.ollamaModel : c.openaiModel;
-    c.localKey = c.provider === 'openai' ? c.openaiKey : '';
+    c.cloudModels = c.cloudModels && typeof c.cloudModels === 'object' ? c.cloudModels : {};
+    c.cloudKeys = c.cloudKeys && typeof c.cloudKeys === 'object' ? c.cloudKeys : {};
+    if (!O.CLOUD_PRESETS.some((x) => x.id === c.cloudPreset)) c.cloudPreset = 'gemini';
+    // Convenience view of the active OpenAI-style endpoint's settings
+    if (c.provider === 'cloud') {
+      const pr = O.cloudPreset(c.cloudPreset);
+      c.localUrl = pr.id === 'custom' ? c.cloudUrl : pr.url;
+      c.localModel = c.cloudModels[pr.id] || '';
+      c.localKey = c.cloudKeys[pr.id] || '';
+    } else {
+      c.localUrl = c.provider === 'ollama' ? (c.ollamaUrl || DEFAULTS.ollamaUrl) : (c.openaiUrl || DEFAULTS.openaiUrl);
+      c.localModel = c.provider === 'ollama' ? c.ollamaModel : c.openaiModel;
+      c.localKey = c.provider === 'openai' ? c.openaiKey : '';
+    }
     return c;
   };
   O.saveConfig = function (cfg) {
@@ -55,6 +81,7 @@
     if (c.provider === 'claude') return !!c.apiKey;
     if (c.provider === 'ollama') return !!(c.localUrl && c.localModel);
     if (c.provider === 'openai') return !!c.localUrl;
+    if (c.provider === 'cloud') return !!(c.localUrl && c.localKey && c.localModel);
     if (c.provider === 'webllm') return !!c.webllmModel && O.hasWebGPU();
     return false;
   };
@@ -67,6 +94,7 @@
     const c = O.config(), pv = O.PROVIDERS[c.provider];
     if (c.provider === 'claude') return pv.short;
     if (c.provider === 'webllm') return `${pv.short} · ${(O.webllmInfo(c.webllmModel) || {}).label || c.webllmModel}`;
+    if (c.provider === 'cloud') { const pr = O.cloudPreset(c.cloudPreset); return `${pr.id === 'custom' ? pv.short : pr.label}${c.localModel ? ' · ' + c.localModel : ''}`; }
     return `${pv.short}${c.localModel ? ' · ' + c.localModel : ''}`;
   };
   /** Optional hook the UI sets to show progress (model downloads, waiting time). */
@@ -191,7 +219,7 @@
       const sys = O.localSystemPrompt();
       let text;
       if (cfg.provider === 'ollama') text = await O.callOllama(sys, userText, cfg);
-      else if (cfg.provider === 'openai') text = await O.callOpenAICompat(sys, userText, cfg);
+      else if (cfg.provider === 'openai' || cfg.provider === 'cloud') text = await O.callOpenAICompat(sys, userText, cfg);
       else text = await O.callWebLLM(sys, userText, cfg);
       data = O.parseLoose(text);
     }
@@ -273,7 +301,7 @@
     try {
       res = await fetch(url, Object.assign({}, init, ctl ? { signal: ctl.signal } : {}));
     } catch (err) {
-      const e = new Error(err && err.name === 'AbortError' ? `${what} took longer than ${timeoutSec}s — try a smaller model or raise the time limit` : `couldn't reach ${what} at ${url.replace(/\/(api|v1)\/.*$/, '')}`);
+      const e = new Error(err && err.name === 'AbortError' ? `${what} took longer than ${timeoutSec}s — try a smaller model or raise the time limit` : `couldn't reach ${what} at ${(() => { try { return new URL(url).origin; } catch (e) { return url; } })()}`);
       e.local = true; e.unreachable = !(err && err.name === 'AbortError');
       throw e;
     } finally { if (timer) clearTimeout(timer); }
@@ -281,9 +309,16 @@
     let body = null;
     try { body = JSON.parse(text); } catch (e) { body = null; }
     if (!res.ok) {
-      const msg = (body && (body.error && (body.error.message || body.error))) || text || res.statusText;
-      const e = new Error(`${what} error ${res.status}: ${String(msg).slice(0, 160)}`);
-      e.local = true; e.status = res.status;
+      const b0 = Array.isArray(body) ? body[0] : body;
+      const raw = (b0 && (b0.error && (b0.error.message || b0.error) || b0.message)) || text || res.statusText;
+      const msg = typeof raw === 'string' ? raw : JSON.stringify(raw);
+      let friendly = `${what} error ${res.status}: ${msg.slice(0, 160)}`;
+      if (res.status === 401 || res.status === 403 || /api[ _-]?key|unauthori[sz]ed|authenticat|permission denied/i.test(msg)) friendly = `${what} rejected the API key — check it in Settings (${msg.slice(0, 80)})`;
+      else if (res.status === 429) friendly = `${what} rate limit reached — free tiers allow only so many requests; wait a bit or pick another model`;
+      else if (res.status === 404 || /model.*(not found|does not exist|not exist|unknown|invalid)/i.test(msg)) friendly = `${what} doesn't know that model — press Find models and pick one (${msg.slice(0, 80)})`;
+      else if (res.status === 402) friendly = `${what} says the account needs credit for this model — pick a free model or add credit`;
+      const e = new Error(friendly);
+      e.local = true; e.status = res.status; e.detail = msg; e.authError = /rejected the API key/.test(friendly);
       throw e;
     }
     if (!body) { const e = new Error(`${what} sent something that isn't JSON`); e.local = true; throw e; }
@@ -316,23 +351,28 @@
     return (j.message && j.message.content) || '';
   };
 
+  O.endpointName = (cfg) => (cfg.provider === 'cloud' ? (cfg.cloudPreset === 'custom' ? 'the AI service' : O.cloudPreset(cfg.cloudPreset).label) : 'the local AI server');
+  O._noSchema = {}; // endpoints that rejected JSON-schema output this session
   O.callOpenAICompat = async function (sys, user, cfg) {
     const base = trimSlash(cfg.localUrl || O.PROVIDERS.openai.defaultUrl);
     const headers = { 'Content-Type': 'application/json' };
     if (cfg.localKey) headers.Authorization = 'Bearer ' + cfg.localKey;
     const body = {
       messages: [{ role: 'system', content: sys }, { role: 'user', content: user }],
-      temperature: 0.8, max_tokens: LOCAL_MAX_TOKENS, stream: false,
+      temperature: 0.8, stream: false,
+      // Cloud models may spend part of the budget on hidden reasoning, so give them more room.
+      max_tokens: cfg.provider === 'cloud' ? 8000 : LOCAL_MAX_TOKENS,
     };
     if (cfg.localModel) body.model = cfg.localModel;
-    if (!O._openaiNoSchema) body.response_format = { type: 'json_schema', json_schema: { name: 'nsim_turn', strict: true, schema: O.SCHEMA } };
+    if (!O._noSchema[base]) body.response_format = { type: 'json_schema', json_schema: { name: 'nsim_turn', strict: true, schema: O.SCHEMA } };
     let j;
     try {
-      j = await fetchJSON(base + '/chat/completions', { method: 'POST', headers, body: JSON.stringify(body) }, cfg.localTimeout, 'the local AI server');
+      j = await fetchJSON(base + '/chat/completions', { method: 'POST', headers, body: JSON.stringify(body) }, cfg.localTimeout, O.endpointName(cfg));
     } catch (err) {
-      // Some servers don't support JSON-schema output: fall back to prompt-only JSON for the rest of the session.
-      if (err.status && err.status >= 400 && err.status < 500 && err.status !== 401 && err.status !== 403 && !O._openaiNoSchema) {
-        O._openaiNoSchema = true;
+      // Some servers/models don't support JSON-schema output: fall back to prompt-only JSON for the rest of the session.
+      const schemaProblem = [400, 415, 422, 501].includes(err.status) && !err.authError && (/response_format|json_schema|schema|structured|additionalProperties|format|strict/i.test(err.detail || '') || cfg.provider === 'openai');
+      if (schemaProblem && !O._noSchema[base]) {
+        O._noSchema[base] = true;
         return O.callOpenAICompat(sys, user, cfg);
       }
       throw err;
@@ -342,20 +382,29 @@
   };
 
   /** List models a local server has installed (for the Settings picker). */
-  O.listLocalModels = async function (cfg) {
+  O.listModels = async function (cfg) {
     cfg = Object.assign(O.config(), cfg || {});
     if (cfg.provider === 'ollama') {
       const j = await fetchJSON(trimSlash(cfg.localUrl) + '/api/tags', { method: 'GET' }, 15, 'Ollama');
       return (j.models || []).map((m) => m.name || m.model).filter(Boolean);
     }
-    if (cfg.provider === 'openai') {
+    if (cfg.provider === 'openai' || cfg.provider === 'cloud') {
       const headers = cfg.localKey ? { Authorization: 'Bearer ' + cfg.localKey } : {};
-      const j = await fetchJSON(trimSlash(cfg.localUrl) + '/models', { method: 'GET', headers }, 15, 'the local AI server');
-      return (j.data || j.models || []).map((m) => m.id || m.name).filter(Boolean);
+      const j = await fetchJSON(trimSlash(cfg.localUrl) + '/models', { method: 'GET', headers }, 20, O.endpointName(cfg));
+      let ids = (j.data || j.models || []).map((m) => String(m.id || m.name || '').replace(/^models\//, '')).filter(Boolean);
+      if (cfg.provider === 'cloud') {
+        // Hide models that can't chat (embeddings, images, speech…) and put the preset's suggested ones first.
+        ids = ids.filter((id) => !/embed|tts|whisper|transcri|speech|audio|image|imagen|veo|dall-e|moderation|rerank|guard|aqa|ocr|-search/i.test(id));
+        const pref = O.cloudPreset(cfg.cloudPreset).prefer;
+        if (pref) ids.sort((a, b) => (pref.test(b) ? 1 : 0) - (pref.test(a) ? 1 : 0));
+      }
+      return Array.from(new Set(ids));
     }
     if (cfg.provider === 'webllm') return O.WEBLLM_MODELS.map((m) => m.id);
     return [];
   };
+
+  O.listLocalModels = O.listModels; // older name
 
   /* In-browser model via WebLLM (WebGPU). Downloads once, then cached by the browser. */
   O.webllm = { lib: null, engine: null, modelId: null, loading: null };
