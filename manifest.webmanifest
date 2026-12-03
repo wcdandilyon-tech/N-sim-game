@@ -1,0 +1,13 @@
+{
+  "name": "N-Sim — Play Anyone, Anywhere",
+  "short_name": "N-Sim",
+  "description": "A text-based dating, relationship and adventure simulator. Play offline or with AI narration.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#14111c",
+  "theme_color": "#14111c",
+  "icons": [
+    { "src": "assets/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#14111c">
+  <meta name="description" content="N-Sim: a text-based life, dating, relationship and adventure simulator. Play anyone, anywhere — offline or with AI narration.">
+  <title>N-Sim — Play Anyone, Anywhere</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="assets/icon.svg">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div id="app">
+    <!-- ============ Title ============ -->
+    <section class="screen active" id="screen-title">
+      <h1 class="logo">N-Sim</h1>
+      <p class="tagline">Play as anyone, anywhere. Date, love, fight, train, and write your own story — a text adventure that answers whatever you type.</p>
+      <div class="title-buttons">
+        <button class="btn primary" id="title-continue">Continue</button>
+        <button class="btn primary" id="title-new">✨ New story</button>
+        <button class="btn" id="title-load">💾 Load game</button>
+        <button class="btn" id="title-settings">⚙️ Settings &amp; online mode</button>
+        <button class="btn ghost" id="title-help">❓ How to play</button>
+      </div>
+      <p class="title-foot" id="title-online"></p>
+    </section>
+
+    <!-- ============ Setup wizard ============ -->
+    <section class="screen" id="screen-setup">
+      <div class="setup-head"><h2 id="setup-title">Your story</h2></div>
+      <div class="steps" id="setup-steps"></div>
+      <div class="setup-body" id="setup-body"></div>
+      <div class="setup-foot">
+        <button class="btn" id="setup-back">Cancel</button>
+        <button class="btn primary" id="setup-next">Next →</button>
+      </div>
+    </section>
+
+    <!-- ============ Game ============ -->
+    <section class="screen" id="screen-game">
+      <header class="hud">
+        <div class="where"><b id="hud-place">—</b><small id="hud-time"></small></div>
+        <div class="bars">
+          <div class="bar hp"><i id="hud-hp"></i><span id="hud-hp-t"></span></div>
+          <div class="bar en"><i id="hud-en"></i><span id="hud-en-t"></span></div>
+          <div class="bar xp"><i id="hud-xp"></i><span id="hud-xp-t"></span></div>
+        </div>
+        <div class="money" id="hud-money"></div>
+        <button class="icon-btn" id="btn-menu" aria-label="Menu">☰</button>
+      </header>
+      <div class="story" id="story" aria-live="polite"></div>
+      <div class="choices" id="choices"></div>
+      <form class="input-row" id="input-row" autocomplete="off">
+        <input class="input" id="cmd" placeholder="What do you do? Type anything…" maxlength="500" enterkeyhint="send" aria-label="Your action">
+        <button class="btn primary" id="send" type="submit">Send</button>
+      </form>
+      <nav class="tabs">
+        <button data-panel="char" id="tab-char"><b>🧬</b>You</button>
+        <button data-panel="people"><b>💞</b>People</button>
+        <button data-panel="inv"><b>🎒</b>Bag</button>
+        <button data-panel="map"><b>🗺️</b>Map</button>
+        <button data-panel="journal"><b>📖</b>Journal</button>
+      </nav>
+    </section>
+  </div>
+
+  <!-- ============ Modal ============ -->
+  <div class="modal hidden" id="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-card">
+      <div class="modal-head"><h3 id="modal-title"></h3><span id="modal-extra"></span><button class="icon-btn" id="modal-close" aria-label="Close">✕</button></div>
+      <div class="modal-body" id="modal-body"></div>
+    </div>
+  </div>
+  <div id="toast" role="status"></div>
+
+  <noscript><p style="padding:2em;text-align:center">N-Sim needs JavaScript to run.</p></noscript>
+
+  <script src="js/util.js"></script>
+  <script src="js/data.js"></script>
+  <script src="js/text.js"></script>
+  <script src="js/world.js"></script>
+  <script src="js/events.js"></script>
+  <script src="js/parser.js"></script>
+  <script src="js/engine.js"></script>
+  <script src="js/online.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>
