@@ -14,6 +14,7 @@ function load(seed, opts) {
     ctx.navigator = { onLine: true };
     ctx.console = Object.assign({}, console, { warn: () => {} }); // expected fallback warnings
   }
+  if (opts && opts.globals) Object.assign(ctx, opts.globals);
   ctx.globalThis = ctx;
   vm.createContext(ctx);
   for (const f of FILES.concat(opts && opts.online ? ['online.js'] : [])) {

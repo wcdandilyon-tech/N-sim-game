@@ -293,7 +293,86 @@ async function onlineTests() {
   console.log(`  ✓ online mode: ${aiTurns} AI turns, ${fallbacks} offline fallbacks, state always valid`);
 }
 
-onlineTests().catch((e) => { failures++; console.error('  ✗ online mode\n   ', e && e.stack); }).finally(() => {
+async function localTests() {
+  // Fake local servers behind a stubbed fetch: Ollama (native API) and an OpenAI-compatible server.
+  const calls = [];
+  let openaiRejectsSchema = true;
+  const turnJSON = (prompt) => JSON.stringify({
+    narration: /you adjudicate/.test(prompt) ? 'You give it a go, and the street holds its breath.' : 'The scene shifts around you, warm and alive.',
+    check: /you adjudicate/.test(prompt) ? { stat: 'cha', dc: 11, success: true } : { stat: 'none', dc: 0, success: true },
+    effects: { hp: 0, energy: 0, money: 0, xp: 5, rep: 1, relationships: [], new_characters: [], items_gained: [], items_lost: [], move_to: '', new_place_description: '', focus: '', time_passes: false, goal_progress: 0, combat_enemy: '', combat_tier: 0 },
+    choices: ['Wave at the crowd', 'Head home'],
+  });
+  const fakeFetch = async (url, init) => {
+    const body = init && init.body ? JSON.parse(init.body) : null;
+    calls.push({ url, body, headers: init && init.headers });
+    const reply = (status, obj) => ({ ok: status < 300, status, statusText: String(status), text: async () => JSON.stringify(obj) });
+    if (url.startsWith('http://down')) throw new TypeError('Failed to fetch');
+    if (url.endsWith('/api/tags')) return reply(200, { models: [{ name: 'llama3.2:latest', model: 'llama3.2:latest' }] });
+    if (url.endsWith('/api/chat')) {
+      assert.strictEqual(body.stream, false);
+      assert(body.format && body.format.type === 'object', 'Ollama gets the JSON schema');
+      assert(body.options && body.options.num_ctx >= 4096, 'Ollama context raised');
+      return reply(200, { message: { role: 'assistant', content: turnJSON(body.messages[1].content) }, done: true });
+    }
+    if (url.endsWith('/v1/models')) return reply(200, { data: [{ id: 'local-model' }] });
+    if (url.endsWith('/v1/chat/completions')) {
+      if (body.response_format && openaiRejectsSchema) return reply(400, { error: { message: "'response_format' not supported" } });
+      // Small-model style: chatter, code fence, trailing comma, curly quotes in prose
+      const raw = 'Sure! Here is the turn:\n```json\n' + turnJSON(body.messages[1].content).replace(/}$/, ',}') + '\n```\nHope you enjoy!';
+      return reply(200, { choices: [{ message: { role: 'assistant', content: raw }, finish_reason: 'stop' }] });
+    }
+    return reply(404, { error: 'not found' });
+  };
+  const NS = load(33, { online: true, globals: { fetch: fakeFetch, setTimeout, clearTimeout, AbortController } });
+  const { E, O } = NS;
+
+  // Parsing helpers
+  const P = O.parseLoose;
+  assert.strictEqual(P('{"narration":"hi there"}').narration, 'hi there');
+  assert.strictEqual(P('<think>hmm {not this}</think>\n```json\n{"narration":"after think",}\n```').narration, 'after think');
+  assert.strictEqual(P('{"narration":"cut off reply", "effects": {"hp": 0').narration, 'cut off reply');
+  assert.strictEqual(P('{"narration":"broken \\"quote\\" json", effects: nope}').narration, 'broken "quote" json');
+  assert(/rain/.test(P('The rain falls softly on the cobblestones as you step outside.').narration), 'prose fallback');
+  assert.throws(() => P('ok'), /no JSON/);
+  assert.throws(() => O.normalize({}), /no narration/);
+  const n = O.normalize({ narration: 'x', check: { stat: 'CHA', dc: '12', success: 'true' }, effects: { money: '5', relationships: { name: 'Mei', affection: 3 } }, choices: [{ label: 'Go' }, '...', 'Stay'] });
+  assert.deepStrictEqual([n.check.stat, n.check.dc, n.check.success, n.effects.money, n.effects.relationships.length, n.choices.join('|')], ['cha', 12, true, 5, 1, 'Go|Stay']);
+
+  // Ollama end to end
+  O.saveConfig({ provider: 'ollama', ollamaUrl: 'http://localhost:11434/', ollamaModel: '' });
+  assert(!O.configured(), 'Ollama needs a model');
+  assert.deepStrictEqual(Array.from(await O.listLocalModels()), ['llama3.2:latest']);
+  O.saveConfig({ ollamaModel: 'llama3.2:latest' });
+  assert(O.configured() && O.available(), 'Ollama ready');
+  const s = E.newGame({ mode: 'sandbox', online: true, location: 'Paris', player: { name: 'Loc' } });
+  for (const t of ['I juggle three apples for the crowd', 'look around', 'go to the cafe', 'meet someone new']) {
+    const r = await O.turn(s, t);
+    assert(r.online, 'Ollama turn used AI: ' + t + ' ' + (r.offlineReason || ''));
+    validate(NS, s, 'ollama');
+  }
+  assert(calls.some((c) => c.url === 'http://localhost:11434/api/chat'), 'trailing slash trimmed');
+
+  // OpenAI-compatible server without JSON-schema support: falls back to prompt-only JSON and parses messy output
+  O.saveConfig({ provider: 'openai', openaiUrl: 'http://localhost:1234/v1', openaiModel: '', openaiKey: 'abc' });
+  assert(O.configured());
+  assert.deepStrictEqual(Array.from(await O.listLocalModels()), ['local-model']);
+  const r2 = await O.turn(s, 'I write a poem on a napkin');
+  assert(r2.online, 'OpenAI-compatible turn used AI ' + (r2.offlineReason || ''));
+  const lastChat = calls.filter((c) => c.url.endsWith('/chat/completions')).pop();
+  assert(!lastChat.body.response_format, 'retried without response_format');
+  assert.strictEqual(lastChat.headers.Authorization, 'Bearer abc');
+  assert(r2.entries.some((e) => /napkin|holds its breath/.test(e.s)), 'AI narration shown');
+
+  // Unreachable server: clear message, offline fallback, and no "you appear to be offline" confusion
+  O.saveConfig({ provider: 'ollama', ollamaUrl: 'http://down:11434' });
+  const r3 = await O.turn(s, 'I dance in the rain');
+  assert(r3.offlineReason && /couldn't reach Ollama/.test(r3.offlineReason), 'unreachable reason: ' + r3.offlineReason);
+  validate(NS, s, 'local fallback');
+  console.log('  ✓ local models: Ollama + OpenAI-compatible servers, messy replies, unreachable server');
+}
+
+onlineTests().then(localTests).catch((e) => { failures++; console.error('  ✗ online/local mode\n   ', e && e.stack); }).finally(() => {
   if (failures) { console.error(`\n${failures} test(s) failed`); process.exit(1); }
   console.log('\nAll tests passed.');
 });

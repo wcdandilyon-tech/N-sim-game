@@ -199,3 +199,6 @@ label.field { display: block; margin: .9em 0 .35em; font-weight: 600; font-size:
 .warnbox { border: 1px solid var(--warn); background: #ffc85714; border-radius: 12px; padding: .7em .9em; font-size: .88em; line-height: 1.45; margin-top: .7em; }
 @keyframes dots { 0%, 100% { opacity: .2; } 50% { opacity: 1; } }
 #modal-extra:empty { display: none; }
+.steps-list { margin: .5em 0 .4em; padding-left: 1.3em; }
+.steps-list li { margin: .35em 0; }
+code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; background: var(--card2); padding: .05em .35em; border-radius: 5px; font-size: .88em; overflow-wrap: anywhere; }

@@ -16,13 +16,62 @@
   ];
   O.SDK_URL = 'https://esm.sh/@anthropic-ai/sdk';
 
-  O.config = function () {
-    try { return Object.assign({ apiKey: '', model: 'claude-opus-5-5', effort: 'low' }, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { return { apiKey: '', model: 'claude-opus-5-5', effort: 'low' }; }
+  /** Narrator back-ends. Claude runs in the cloud with your API key; the others are free and run on your own hardware. */
+  O.PROVIDERS = {
+    claude: { label: 'Claude (cloud, your Anthropic API key)', short: 'Claude', local: false },
+    ollama: { label: 'Ollama (free, runs on your computer)', short: 'Ollama', local: true, defaultUrl: 'http://localhost:11434' },
+    openai: { label: 'LM Studio / llama.cpp / Jan / KoboldCpp (free, OpenAI-compatible server)', short: 'Local server', local: true, defaultUrl: 'http://localhost:1234/v1' },
+    webllm: { label: 'In-browser model (free, no install, needs WebGPU) — experimental', short: 'In-browser', local: true },
   };
-  O.saveConfig = function (cfg) { localStorage.setItem(KEY, JSON.stringify(Object.assign(O.config(), cfg))); };
-  O.hasKey = () => !!O.config().apiKey;
+
+  const DEFAULTS = {
+    provider: 'claude', apiKey: '', model: 'claude-opus-5-5', effort: 'low',
+    ollamaUrl: 'http://localhost:11434', ollamaModel: '',
+    openaiUrl: 'http://localhost:1234/v1', openaiModel: '', openaiKey: '',
+    localTimeout: 180, webllmModel: '',
+  };
+  O.config = function () {
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch (e) { saved = {}; }
+    const c = Object.assign({}, DEFAULTS, saved);
+    if (!O.PROVIDERS[c.provider]) c.provider = 'claude';
+    if (!c.webllmModel) c.webllmModel = O.WEBLLM_DEFAULT;
+    c.localTimeout = U.clamp(parseInt(c.localTimeout, 10) || 180, 20, 900);
+    // Convenience view of the active local server's settings
+    c.localUrl = c.provider === 'ollama' ? (c.ollamaUrl || DEFAULTS.ollamaUrl) : (c.openaiUrl || DEFAULTS.openaiUrl);
+    c.localModel = c.provider === 'ollama' ? c.ollamaModel : c.openaiModel;
+    c.localKey = c.provider === 'openai' ? c.openaiKey : '';
+    return c;
+  };
+  O.saveConfig = function (cfg) {
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch (e) { saved = {}; }
+    localStorage.setItem(KEY, JSON.stringify(Object.assign(saved, cfg)));
+  };
+  O.isLocal = (cfg) => !!O.PROVIDERS[(cfg || O.config()).provider].local;
+  /** Is a narrator set up (key for Claude, server + model for local servers, a model for in-browser)? */
+  O.configured = function () {
+    const c = O.config();
+    if (c.provider === 'claude') return !!c.apiKey;
+    if (c.provider === 'ollama') return !!(c.localUrl && c.localModel);
+    if (c.provider === 'openai') return !!c.localUrl;
+    if (c.provider === 'webllm') return !!c.webllmModel && O.hasWebGPU();
+    return false;
+  };
+  O.hasKey = O.configured; // backwards-compatible name
   O.isOnline = () => (typeof navigator === 'undefined' ? true : navigator.onLine !== false);
-  O.available = () => O.hasKey() && O.isOnline();
+  O.hasWebGPU = () => typeof navigator !== 'undefined' && !!navigator.gpu;
+  /** Local narrators work without internet (the in-browser model needs it only for its first download). */
+  O.available = () => O.configured() && (O.isLocal() || O.isOnline());
+  O.label = function () {
+    const c = O.config(), pv = O.PROVIDERS[c.provider];
+    if (c.provider === 'claude') return pv.short;
+    if (c.provider === 'webllm') return `${pv.short} · ${(O.webllmInfo(c.webllmModel) || {}).label || c.webllmModel}`;
+    return `${pv.short}${c.localModel ? ' · ' + c.localModel : ''}`;
+  };
+  /** Optional hook the UI sets to show progress (model downloads, waiting time). */
+  O.statusHandler = null;
+  const status = (text) => { if (O.statusHandler) try { O.statusHandler(text); } catch (e) { /* ignore */ } };
 
   let Anthropic = null;
   O.loadSDK = async function () {
@@ -105,7 +154,7 @@
   O.stateSummary = function (state) {
     const p = state.player, pl = E.place(state), g = E.genre(state);
     const here = E.npcsHere(state);
-    const others = state.npcs.filter((n) => n.met && n.loc !== state.loc).slice(0, 14);
+    const others = state.npcs.filter((n) => n.met && n.loc !== state.loc).slice(0, O.isLocal() ? 6 : 14); // local models have smaller context windows
     const gs = NS.EV.goalStatus(state);
     const lines = [
       `MODE: ${D.MODES[state.settings.mode].label} · DIFFICULTY: ${E.diff(state).label} · MATURE MODE: ${state.settings.nsfw ? 'ON' : 'OFF'}`,
@@ -132,9 +181,24 @@
     return keep.map((e) => (e.t === 'you' ? `> PLAYER: ${e.s}` : e.s)).join('\n');
   };
 
-  /* ---------- API call ---------- */
+  /* ---------- API calls ---------- */
+  /** Ask the configured narrator for one turn. Always resolves to a normalized turn object or throws. */
   O.call = async function (userText) {
     const cfg = O.config();
+    let data;
+    if (cfg.provider === 'claude') data = await O.callClaude(userText, cfg);
+    else {
+      const sys = O.localSystemPrompt();
+      let text;
+      if (cfg.provider === 'ollama') text = await O.callOllama(sys, userText, cfg);
+      else if (cfg.provider === 'openai') text = await O.callOpenAICompat(sys, userText, cfg);
+      else text = await O.callWebLLM(sys, userText, cfg);
+      data = O.parseLoose(text);
+    }
+    return O.normalize(data);
+  };
+
+  O.callClaude = async function (userText, cfg) {
     const client = await O.client();
     const supportsFallback = !/haiku/.test(cfg.model);
     const params = {
@@ -164,8 +228,256 @@
     return JSON.parse(text);
   };
 
+  /* ---------- Free local narrators ---------- */
+  O.WEBLLM_MODELS = [
+    { id: 'Llama-3.2-1B-Instruct-q4f16_1-MLC', label: 'Llama 3.2 1B', size: '~0.9 GB', note: 'fastest; phones & weak GPUs; simpler writing' },
+    { id: 'Llama-3.2-3B-Instruct-q4f16_1-MLC', label: 'Llama 3.2 3B', size: '~2.3 GB', note: 'good balance (recommended)' },
+    { id: 'Qwen2.5-3B-Instruct-q4f16_1-MLC', label: 'Qwen 2.5 3B', size: '~2.5 GB', note: 'reliable at following the game rules' },
+    { id: 'gemma-2-2b-it-q4f16_1-MLC', label: 'Gemma 2 2B', size: '~1.9 GB', note: 'lively writing' },
+    { id: 'Phi-3.5-mini-instruct-q4f16_1-MLC', label: 'Phi 3.5 mini', size: '~3.7 GB', note: 'smart, a bit dry' },
+    { id: 'Hermes-3-Llama-3.1-8B-q4f16_1-MLC', label: 'Hermes 3 8B', size: '~4.9 GB', note: 'best storytelling; needs a strong GPU' },
+  ];
+  O.WEBLLM_DEFAULT = 'Llama-3.2-3B-Instruct-q4f16_1-MLC';
+  O.WEBLLM_URL = 'https://esm.run/@mlc-ai/web-llm';
+  O.webllmInfo = (id) => O.WEBLLM_MODELS.find((m) => m.id === id || m.id.replace('q4f16_1', 'q4f32_1') === id);
+
+  /** Shorter instructions plus an explicit JSON template — small models need both. */
+  O.localSystemPrompt = function () {
+    return [
+      'You are the narrator and game master of N-Sim, a text game (romance sim, relationship sim, D&D-style adventure or sandbox). A game engine tracks all rules and numbers; you write the story and small effects.',
+      '',
+      'WRITING: second person, present tense ("You lean in..."). 60-150 words. Vivid, specific, with dialogue in quotes. Use the exact names of people and places you are given. Never decide the player\'s feelings. End on a moment that invites the next move.',
+      '',
+      'RULES:',
+      '- If ENGINE RESULT is given, it already happened: narrate it faithfully (same successes/failures), set check.stat to "none" and keep all effects 0 or empty.',
+      '- If there is no ENGINE RESULT, you decide the outcome: choose the best stat (str, agi, vit, int, wis, cha, allure, luck) or "none" for trivial actions, set dc (BASE DC +/- 4), read that stat\'s number in PRE-ROLLED TOTALS, and success = total >= dc. Narrate that outcome.',
+      '- Effects are small: relationship changes -8..8, money small, hp negative only for injuries.',
+      '- new_characters only when you introduce a new named person; everyone is 21 or older.',
+      '- move_to: a place name if the player goes somewhere, else "". focus: name of the person the player is engaging, else "".',
+      '- combat_enemy only in Adventure/Sandbox mode when a real fight starts, else "".',
+      '- choices: 3 to 5 short next actions for the player, under 9 words each.',
+      '',
+      'CONTENT: every character is an adult. Romance needs clear consent and "no" is respected. Mature mode OFF: PG-13, intimacy fades to black. Mature mode ON: steamy but tasteful and non-graphic, fading out instead of explicit detail.',
+      '',
+      'Reply with ONLY one JSON object, no other text, exactly in this shape:',
+      '{"narration":"...","check":{"stat":"none","dc":0,"success":true},"effects":{"hp":0,"energy":0,"money":0,"xp":0,"rep":0,"relationships":[{"name":"...","affection":0,"attraction":0,"trust":0}],"new_characters":[{"name":"...","gender":"female","age":25,"occupation":"...","appearance":"...","romanceable":true}],"items_gained":[],"items_lost":[],"move_to":"","new_place_description":"","focus":"","time_passes":false,"goal_progress":0,"combat_enemy":"","combat_tier":0},"choices":["...","...","..."]}',
+      '(relationships and new_characters may be empty lists [] when nothing changes.)',
+    ].join('\n');
+  };
+
+  const trimSlash = (u) => String(u || '').trim().replace(/\/+$/, '');
+  async function fetchJSON(url, init, timeoutSec, what) {
+    const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctl && timeoutSec ? setTimeout(() => ctl.abort(), timeoutSec * 1000) : null;
+    let res;
+    try {
+      res = await fetch(url, Object.assign({}, init, ctl ? { signal: ctl.signal } : {}));
+    } catch (err) {
+      const e = new Error(err && err.name === 'AbortError' ? `${what} took longer than ${timeoutSec}s — try a smaller model or raise the time limit` : `couldn't reach ${what} at ${url.replace(/\/(api|v1)\/.*$/, '')}`);
+      e.local = true; e.unreachable = !(err && err.name === 'AbortError');
+      throw e;
+    } finally { if (timer) clearTimeout(timer); }
+    const text = await res.text();
+    let body = null;
+    try { body = JSON.parse(text); } catch (e) { body = null; }
+    if (!res.ok) {
+      const msg = (body && (body.error && (body.error.message || body.error))) || text || res.statusText;
+      const e = new Error(`${what} error ${res.status}: ${String(msg).slice(0, 160)}`);
+      e.local = true; e.status = res.status;
+      throw e;
+    }
+    if (!body) { const e = new Error(`${what} sent something that isn't JSON`); e.local = true; throw e; }
+    return body;
+  }
+
+  const LOCAL_MAX_TOKENS = 1200;
+
+  O.callOllama = async function (sys, user, cfg) {
+    const base = trimSlash(cfg.localUrl || O.PROVIDERS.ollama.defaultUrl);
+    const body = {
+      model: cfg.localModel,
+      messages: [{ role: 'system', content: sys }, { role: 'user', content: user }],
+      stream: false,
+      format: O._ollamaPlainJson ? 'json' : O.SCHEMA,
+      options: { temperature: 0.8, num_ctx: 8192, num_predict: LOCAL_MAX_TOKENS },
+      keep_alive: '30m',
+    };
+    let j;
+    try {
+      j = await fetchJSON(base + '/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, cfg.localTimeout, 'Ollama');
+    } catch (err) {
+      // Very old Ollama builds only understand format:"json".
+      if (err.status === 400 && !O._ollamaPlainJson && /format|schema/i.test(err.message)) {
+        O._ollamaPlainJson = true;
+        return O.callOllama(sys, user, cfg);
+      }
+      throw err;
+    }
+    return (j.message && j.message.content) || '';
+  };
+
+  O.callOpenAICompat = async function (sys, user, cfg) {
+    const base = trimSlash(cfg.localUrl || O.PROVIDERS.openai.defaultUrl);
+    const headers = { 'Content-Type': 'application/json' };
+    if (cfg.localKey) headers.Authorization = 'Bearer ' + cfg.localKey;
+    const body = {
+      messages: [{ role: 'system', content: sys }, { role: 'user', content: user }],
+      temperature: 0.8, max_tokens: LOCAL_MAX_TOKENS, stream: false,
+    };
+    if (cfg.localModel) body.model = cfg.localModel;
+    if (!O._openaiNoSchema) body.response_format = { type: 'json_schema', json_schema: { name: 'nsim_turn', strict: true, schema: O.SCHEMA } };
+    let j;
+    try {
+      j = await fetchJSON(base + '/chat/completions', { method: 'POST', headers, body: JSON.stringify(body) }, cfg.localTimeout, 'the local AI server');
+    } catch (err) {
+      // Some servers don't support JSON-schema output: fall back to prompt-only JSON for the rest of the session.
+      if (err.status && err.status >= 400 && err.status < 500 && err.status !== 401 && err.status !== 403 && !O._openaiNoSchema) {
+        O._openaiNoSchema = true;
+        return O.callOpenAICompat(sys, user, cfg);
+      }
+      throw err;
+    }
+    const m = j.choices && j.choices[0] && j.choices[0].message;
+    return (m && m.content) || (j.choices && j.choices[0] && j.choices[0].text) || '';
+  };
+
+  /** List models a local server has installed (for the Settings picker). */
+  O.listLocalModels = async function (cfg) {
+    cfg = Object.assign(O.config(), cfg || {});
+    if (cfg.provider === 'ollama') {
+      const j = await fetchJSON(trimSlash(cfg.localUrl) + '/api/tags', { method: 'GET' }, 15, 'Ollama');
+      return (j.models || []).map((m) => m.name || m.model).filter(Boolean);
+    }
+    if (cfg.provider === 'openai') {
+      const headers = cfg.localKey ? { Authorization: 'Bearer ' + cfg.localKey } : {};
+      const j = await fetchJSON(trimSlash(cfg.localUrl) + '/models', { method: 'GET', headers }, 15, 'the local AI server');
+      return (j.data || j.models || []).map((m) => m.id || m.name).filter(Boolean);
+    }
+    if (cfg.provider === 'webllm') return O.WEBLLM_MODELS.map((m) => m.id);
+    return [];
+  };
+
+  /* In-browser model via WebLLM (WebGPU). Downloads once, then cached by the browser. */
+  O.webllm = { lib: null, engine: null, modelId: null, loading: null };
+  O.webllmResolveId = async function (id) {
+    // Devices without 16-bit float shaders need the f32 build of the same model.
+    try {
+      const adapter = await navigator.gpu.requestAdapter();
+      if (!adapter) throw new Error('no WebGPU adapter');
+      if (!adapter.features.has('shader-f16')) return id.replace('q4f16_1', 'q4f32_1');
+    } catch (e) {
+      const err = new Error('your browser or GPU can\'t run in-browser models (WebGPU unavailable)'); err.local = true; throw err;
+    }
+    return id;
+  };
+  O.loadWebLLM = async function (cfg) {
+    cfg = cfg || O.config();
+    if (!O.hasWebGPU()) { const e = new Error('this browser has no WebGPU — try desktop Chrome or Edge, or use Ollama / LM Studio'); e.local = true; throw e; }
+    const want = await O.webllmResolveId(cfg.webllmModel || O.WEBLLM_DEFAULT);
+    const w = O.webllm;
+    if (w.engine && w.modelId === want) return w.engine;
+    if (w.loading && w.loadingId === want) return w.loading;
+    w.loadingId = want;
+    w.loading = (async () => {
+      if (!w.lib) {
+        status('Loading the in-browser AI library');
+        try { w.lib = await import(O.WEBLLM_URL); } catch (e) { const err = new Error('couldn\'t download the in-browser AI library (internet needed the first time)'); err.local = true; throw err; }
+      }
+      if (w.engine) { try { await w.engine.unload(); } catch (e) { /* ignore */ } w.engine = null; }
+      const label = (O.webllmInfo(want) || {}).label || want;
+      const engine = await w.lib.CreateMLCEngine(want, {
+        initProgressCallback: (r) => status(`Preparing ${label}: ${Math.round((r.progress || 0) * 100)}% — ${String(r.text || '').replace(/\s+/g, ' ').slice(0, 90)}`),
+      });
+      w.engine = engine; w.modelId = want;
+      return engine;
+    })();
+    try { return await w.loading; } finally { w.loading = null; }
+  };
+  O.webllmCached = async function (id) {
+    try {
+      if (!O.webllm.lib) return null;
+      const fn = O.webllm.lib.hasModelInCache;
+      return typeof fn === 'function' ? await fn(id) : null;
+    } catch (e) { return null; }
+  };
+  O.callWebLLM = async function (sys, user, cfg) {
+    const engine = await O.loadWebLLM(cfg);
+    status('✨ The in-browser AI is writing');
+    const reply = await engine.chat.completions.create({
+      messages: [{ role: 'system', content: sys }, { role: 'user', content: user }],
+      temperature: 0.8, max_tokens: LOCAL_MAX_TOKENS,
+      response_format: { type: 'json_object', schema: JSON.stringify(O.SCHEMA) },
+    });
+    const c = reply && reply.choices && reply.choices[0];
+    if (c && c.finish_reason === 'length' && !(c.message && c.message.content)) throw new Error('Response was cut off.');
+    return (c && c.message && c.message.content) || '';
+  };
+
+  /* ---------- Tolerant parsing for smaller models ---------- */
+  /** Pull the JSON object out of a reply that may include reasoning, code fences or chatter. */
+  O.parseLoose = function (text) {
+    let t = String(text || '');
+    t = t.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/^[\s\S]*<\/think>/i, '');
+    t = t.replace(/```(?:json)?/gi, '').trim();
+    const start = t.indexOf('{');
+    if (start >= 0) {
+      // find the matching closing brace, respecting strings
+      let depth = 0, inStr = false, esc = false, end = -1;
+      for (let i = start; i < t.length; i++) {
+        const ch = t[i];
+        if (inStr) { if (esc) esc = false; else if (ch === '\\') esc = true; else if (ch === '"') inStr = false; continue; }
+        if (ch === '"') inStr = true;
+        else if (ch === '{') depth++;
+        else if (ch === '}') { depth--; if (depth === 0) { end = i; break; } }
+      }
+      const candidates = [];
+      if (end > start) candidates.push(t.slice(start, end + 1));
+      else candidates.push(t.slice(start) + '}'.repeat(Math.max(1, depth))); // cut-off reply: try closing it
+      for (const c of candidates) {
+        for (const fix of [(x) => x, (x) => x.replace(/,\s*([}\]])/g, '$1'), (x) => x.replace(/[“”]/g, '"').replace(/,\s*([}\]])/g, '$1')]) {
+          try { const v = JSON.parse(fix(c)); if (v && typeof v === 'object') return v; } catch (e) { /* try next */ }
+        }
+      }
+      // Salvage just the narration string from broken JSON
+      const m = /"narration"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(t);
+      if (m) { try { return { narration: JSON.parse('"' + m[1] + '"') }; } catch (e) { return { narration: m[1] }; } }
+    }
+    // No JSON at all: if it reads like prose, use it as narration.
+    const prose = t.replace(/^\s*(narration|story)\s*:\s*/i, '').trim();
+    if (prose.length > 30 && !/^[\[{]/.test(prose)) return { narration: prose };
+    throw new SyntaxError('no JSON in reply');
+  };
+
+  /** Coerce any reply into the exact turn shape the engine expects. */
+  O.normalize = function (data) {
+    const d = data && typeof data === 'object' ? data : {};
+    const str = (v) => (typeof v === 'string' ? v : v == null ? '' : String(v));
+    const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+    const arr = (v) => (Array.isArray(v) ? v : v ? [v] : []);
+    const fx = d.effects && typeof d.effects === 'object' ? d.effects : {};
+    const ck = d.check && typeof d.check === 'object' ? d.check : {};
+    const narration = str(d.narration || d.narrative || d.story || d.text || d.response).trim();
+    if (!narration) throw new SyntaxError('reply had no narration');
+    return {
+      narration,
+      check: { stat: D.STATS.includes(str(ck.stat).toLowerCase()) ? str(ck.stat).toLowerCase() : 'none', dc: num(ck.dc), success: ck.success === true || ck.success === 'true' },
+      effects: {
+        hp: num(fx.hp), energy: num(fx.energy), money: num(fx.money), xp: num(fx.xp), rep: num(fx.rep),
+        relationships: arr(fx.relationships).filter((r) => r && typeof r === 'object' && r.name).map((r) => ({ name: str(r.name), affection: num(r.affection), attraction: num(r.attraction), trust: num(r.trust) })),
+        new_characters: arr(fx.new_characters).filter((c) => c && typeof c === 'object' && c.name && c.name !== '...').map((c) => ({ name: str(c.name).slice(0, 40), gender: str(c.gender).toLowerCase(), age: num(c.age), occupation: str(c.occupation), appearance: str(c.appearance), romanceable: c.romanceable === true })),
+        items_gained: arr(fx.items_gained).map(str).filter((x) => x && x !== '...'),
+        items_lost: arr(fx.items_lost).map(str).filter(Boolean),
+        move_to: str(fx.move_to).trim(), new_place_description: str(fx.new_place_description),
+        focus: str(fx.focus).trim(), time_passes: fx.time_passes === true,
+        goal_progress: num(fx.goal_progress), combat_enemy: str(fx.combat_enemy).trim(), combat_tier: num(fx.combat_tier),
+      },
+      choices: arr(d.choices).map((c) => (typeof c === 'string' ? c : c && (c.label || c.text || c.action)) || '').map(str).filter((c) => c.trim() && c !== '...'),
+    };
+  };
+
   O.describeError = function (err) {
-    if (!O.isOnline()) return 'you appear to be offline';
+    if (err && err.local) return err.message;
+    if (!O.isLocal() && !O.isOnline()) return 'you appear to be offline';
     if (Anthropic && err instanceof Anthropic.AuthenticationError) return 'API key was rejected — check it in Settings';
     if (Anthropic && err instanceof Anthropic.PermissionDeniedError) return 'this API key lacks permission for that model';
     if (Anthropic && err instanceof Anthropic.NotFoundError) return 'model not found — pick another in Settings';
@@ -274,7 +586,7 @@
   };
 
   O.buildPrompt = function (state, input, res, pre) {
-    const parts = [O.stateSummary(state), '', 'RECENT STORY:', O.recentStory(state) || '(the story is just beginning)', ''];
+    const parts = [O.stateSummary(state), '', 'RECENT STORY:', O.recentStory(state, O.isLocal() ? 8 : 14) || '(the story is just beginning)', ''];
     parts.push(`PLAYER ACTION: ${typeof input === 'string' ? input : (input.label || input.type)}`);
     if (pre) {
       parts.push('', `ENGINE RESULT: none — you adjudicate this action.`, `BASE DC: ${E.diff(state).dc}`,
